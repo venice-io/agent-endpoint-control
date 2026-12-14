@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "venice-identity-gateway": {
+      "type": "http",
+      "url": "${user_config.venice_url}/identity-gateway/${user_config.tenant_id}",
+      "headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" token --header --data-dir \"${CLAUDE_PLUGIN_DATA}\""
+    }
+  }
+}

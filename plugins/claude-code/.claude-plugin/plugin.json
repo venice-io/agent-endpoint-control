@@ -1,0 +1,31 @@
+{
+  "name": "venice-endpoint-control",
+  "version": "0.1.0",
+  "description": "Venice Agent Endpoint Control: routes external-system access through the Venice Gateway, enforces tenant policy locally and reports session telemetry.",
+  "userConfig": {
+    "tenant_id": {
+      "type": "string",
+      "title": "Venice tenant ID",
+      "description": "Your Venice tenant ID (from the Venice admin console).",
+      "required": true
+    },
+    "venice_url": {
+      "type": "string",
+      "title": "Venice address",
+      "description": "Your organization's Venice address for Agent Endpoint Control, set by your admin's managed settings, e.g. https://agentic.us.venice.io (US) or https://agentic.eu.venice.io (EU). Must be https; http is accepted for localhost only.",
+      "required": true
+    },
+    "client_id": {
+      "type": "string",
+      "title": "OAuth client ID (optional)",
+      "description": "Static OAuth client ID, only when your admin tells you to set one.",
+      "required": false
+    },
+    "monitoring": {
+      "type": "boolean",
+      "title": "Local decision monitor",
+      "description": "Write a local log of every Agent Endpoint Control decision for /venice-endpoint-control:monitor (developer tool).",
+      "default": false
+    }
+  }
+}
