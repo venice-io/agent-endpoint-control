@@ -1,0 +1,309 @@
+#!/bin/sh
+# Launcher for the venice-endpoint-control program on macOS and Linux, and on Windows under Git Bash (Claude Code runs
+# shell-form hooks there); venice-endpoint-control.cmd is its twin for cmd.exe and PowerShell. It makes no network call.
+#
+# - login: runs the plugin's sign-in helper (bin/<os>-<arch>/venice-endpoint-control-signin) after checking it against
+#   checksums.txt (signin/<os>-<arch>). The helper signs in, downloads and checks the program, and stores the session.
+# - The program for VERSION (<data>/bin/<VERSION>/venice-endpoint-control) present: runs it.
+# - Only an older version present: runs that one. A hook also starts `<older> update --version <VERSION>` detached,
+#   with every standard stream on /dev/null, at most once per 10 minutes (<data>/bin/.update-<VERSION>).
+# - No program: hooks return at once and never block, whatever SIGNED_OUT says (block applies once the program is
+#   there, since only the program can let /venice-endpoint-control:login itself through). SessionStart shows the sign-in hint,
+#   under block with a second line saying tool calls are allowed until then. In an interactive Claude Code session
+#   (CLAUDE_CODE_ENTRYPOINT=cli, not CI, not over SSH, a display on Linux) it also starts the sign-in helper detached, as
+#   login does, at most once per 12 hours (<data>/auto-signin.last), and the hint says the browser is opening. token
+#   exits 1 with no output so Claude Code shows the MCP server as not connected; doctor says to sign in.
+#
+# The launcher reads no secret and puts none on a command line.
+
+dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 0
+cmd=${1:-}
+hint='Venice: sign in with /venice-endpoint-control:login'
+opening='Venice: opening sign-in in your browser. If nothing opens, run /venice-endpoint-control:login'
+allowed_until='Venice: tool calls are allowed until you sign in'
+exe=
+[ "${OS:-}" = Windows_NT ] && exe=.exe
+
+# Data folder: CLAUDE_PLUGIN_DATA, else the value after --data-dir (the MCP headers helper and the slash commands).
+data=${CLAUDE_PLUGIN_DATA:-}
+if [ -z "$data" ]; then
+  prev=
+  for a in "$@"; do
+    if [ "$prev" = "--data-dir" ]; then
+      data=$a
+      break
+    fi
+    prev=$a
+  done
+fi
+
+version=
+if [ -f "$dir/VERSION" ]; then
+  { IFS= read -r version || :; } < "$dir/VERSION"
+  version=$(printf '%s' "$version" | tr -d ' \t\r')
+fi
+case "$version" in
+  '' | .* | *[!0-9A-Za-z.+-]*) version= ;;
+esac
+
+bindir=
+vdir=
+[ -n "$data" ] && bindir=$data/bin
+[ -n "$bindir" ] && [ -n "$version" ] && vdir=$bindir/$version
+
+# detect_platform sets platform (<os>-<arch>) and supported (empty when this OS or CPU has no build). Git Bash on
+# Windows runs the amd64 build (on ARM64 too, under emulation).
+detect_platform() {
+  os=$(uname -s | tr '[:upper:]' '[:lower:]')
+  arch=$(uname -m)
+  supported=yes
+  case "$os" in
+    darwin | linux) ;;
+    mingw* | msys* | cygwin*)
+      os=windows
+      arch=amd64
+      ;;
+    *) supported= ;;
+  esac
+  case "$arch" in
+    x86_64 | amd64) arch=amd64 ;;
+    arm64 | aarch64) arch=arm64 ;;
+    *) supported= ;;
+  esac
+  [ "$os-$arch" = windows-arm64 ] && supported=
+  platform=$os-$arch
+}
+
+# expected_sum prints the checksums.txt entry for $1 (sha256sum format: "<hex>  <name>", a "*" before the name
+# allowed). The first entry for the name wins. A CRLF file (a Git for Windows checkout) reads the same.
+expected_sum() {
+  [ -f "$dir/checksums.txt" ] || return 0
+  cr=$(printf '\r')
+  while read -r sum name || [ -n "$sum" ]; do
+    sum=${sum%"$cr"}
+    name=${name%"$cr"}
+    name=${name#\*}
+    if [ "$name" = "$1" ]; then
+      printf '%s' "$sum" | tr '[:upper:]' '[:lower:]'
+      return 0
+    fi
+  done < "$dir/checksums.txt"
+}
+
+# sha256_of prints the SHA-256 of file $1, nothing when it cannot be read. has_sha256 says whether a tool exists.
+has_sha256() {
+  command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1
+}
+
+sha256_of() {
+  [ -f "$1" ] || return 0
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum < "$1"
+  else
+    shasum -a 256 < "$1"
+  fi 2>/dev/null | { read -r h _ || :; printf '%s' "$h"; }
+}
+
+# older_than prints nothing unless path $1 was last changed more than $2 minutes ago.
+older_than() {
+  find "$1" -prune -mmin +"$2" 2>/dev/null
+}
+
+# check_helper sets root and helper to the plugin's sign-in helper (bin/<os>-<arch>/venice-endpoint-control-signin) once
+# its SHA-256 matches its signin/<os>-<arch> line in checksums.txt. Otherwise it sets err to the reason and returns 1.
+check_helper() {
+  detect_platform
+  if [ -z "$supported" ]; then
+    err="venice-endpoint-control: Venice Agent Endpoint Control has no build for this system ($platform)."
+    return 1
+  fi
+  if ! has_sha256; then
+    err="venice-endpoint-control: cannot check the sign-in helper: neither sha256sum nor shasum is installed."
+    return 1
+  fi
+  root=$(CDPATH='' cd -- "$dir/.." && pwd) || {
+    err="venice-endpoint-control: cannot read the plugin folder."
+    return 1
+  }
+  helper=$root/bin/$platform/venice-endpoint-control-signin$exe
+  want=$(expected_sum "signin/$platform")
+  got=$(sha256_of "$helper")
+  if [ -z "$want" ] || [ "$got" != "$want" ]; then
+    err="The Venice plugin files look damaged; reinstall the plugin."
+    return 1
+  fi
+  [ -x "$helper" ] || chmod 0755 "$helper" 2>/dev/null
+  return 0
+}
+
+# helper_login runs the checked helper's login with the plugin's settings ($tenant, $venice, $client): in place of this
+# launcher when $1 is exec, else detached in the background with every standard stream on /dev/null.
+helper_login() {
+  how=$1
+  # An unset client ID is left out.
+  set -- --data-dir "$data" --plugin-root "$root" --tenant "$tenant" --venice-url "$venice"
+  [ -n "$client" ] && set -- "$@" --client-id "$client"
+  [ "$how" = exec ] && exec "$helper" login "$@"
+  (
+    trap '' HUP
+    exec "$helper" login "$@"
+  ) < /dev/null > /dev/null 2>&1 &
+}
+
+# plugin_settings reads the plugin's settings from the plugin environment Claude Code gives hooks.
+plugin_settings() {
+  tenant=${CLAUDE_PLUGIN_OPTION_TENANT_ID:-}
+  venice=${CLAUDE_PLUGIN_OPTION_VENICE_URL:-}
+  client=${CLAUDE_PLUGIN_OPTION_CLIENT_ID:-}
+}
+
+# run_login checks the sign-in helper against checksums.txt and runs it with the plugin's settings, taken from the
+# command's flags (--tenant, --venice-url, --client-id; --monitoring is not the helper's) or the plugin environment.
+run_login() {
+  shift
+  plugin_settings
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --tenant) [ $# -gt 1 ] && tenant=$2 && shift ;;
+      --venice-url) [ $# -gt 1 ] && venice=$2 && shift ;;
+      --client-id) [ $# -gt 1 ] && client=$2 && shift ;;
+      --data-dir | --monitoring) [ $# -gt 1 ] && shift ;;
+    esac
+    shift
+  done
+  if [ -z "$data" ]; then
+    echo "venice-endpoint-control: no plugin data folder; run /venice-endpoint-control:login from Claude Code." >&2
+    exit 1
+  fi
+  if ! check_helper; then
+    echo "$err" >&2
+    exit 1
+  fi
+  helper_login exec
+}
+
+# interactive succeeds when the session can take a browser sign-in it did not ask for: interactive Claude Code
+# (CLAUDE_CODE_ENTRYPOINT is cli; print mode is sdk-cli, the Agent SDK sdk-*, and unset counts as not interactive), not
+# in CI, not over SSH, and on Linux with a display.
+interactive() {
+  [ "${CLAUDE_CODE_ENTRYPOINT:-}" = cli ] || return 1
+  [ -z "${CI:-}" ] || return 1
+  [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_TTY:-}" ] || return 1
+  if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# start_auto_signin starts the checked sign-in helper detached, as login runs it, when the session is interactive, a
+# tenant and the Venice address are set and none was started from this data folder in the last 12 hours (<data>/auto-signin.last, which the
+# program's SessionStart also uses). It succeeds only when it started the helper.
+start_auto_signin() {
+  [ -n "$data" ] && interactive || return 1
+  plugin_settings
+  [ -n "$tenant" ] && [ -n "$venice" ] || return 1
+  marker=$data/auto-signin.last
+  [ -z "$(find "$marker" -prune -mmin -720 2>/dev/null)" ] || return 1
+  check_helper || return 1
+  mkdir -p "$data" 2>/dev/null
+  : > "$marker" 2>/dev/null || return 1
+  helper_login start
+}
+
+# sweep_old removes the version folders other than the current one, once the current one has been in place for 24
+# hours and they have been unchanged for 24 hours: a session still on an older plugin version may use its program for
+# a while after an update.
+sweep_old() {
+  [ -n "$(older_than "$vdir" 1440)" ] || return 0
+  for d in "$bindir"/*; do
+    if [ -d "$d" ] && [ "$d" != "$vdir" ] && [ -n "$(older_than "$d" 1440)" ]; then
+      rm -rf "$d" 2>/dev/null
+      rm -f "$bindir/.update-${d##*/}" 2>/dev/null
+    fi
+  done
+}
+
+# start_update starts `$1 update --version <VERSION>` detached, with every standard stream on /dev/null so Claude Code
+# does not wait for it, unless one was started in the last 10 minutes. The update holds a per-version lock, so two
+# hooks that race here still download once.
+start_update() {
+  marker=$bindir/.update-$version
+  [ -z "$(find "$marker" -prune -mmin -10 2>/dev/null)" ] || return 0
+  : > "$marker" 2>/dev/null || return 0
+  root=$(CDPATH='' cd -- "$dir/.." && pwd) || return 0
+  (
+    trap '' HUP
+    CLAUDE_PLUGIN_DATA=${CLAUDE_PLUGIN_DATA:-$data}
+    CLAUDE_PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT:-$root}
+    export CLAUDE_PLUGIN_DATA CLAUDE_PLUGIN_ROOT
+    exec "$1" update --version "$version"
+  ) < /dev/null > /dev/null 2>&1 &
+}
+
+# newest_program sets older to the most recently changed runnable program under <data>/bin, if any.
+newest_program() {
+  older=
+  [ -n "$bindir" ] && [ -d "$bindir" ] || return 0
+  for p in "$bindir"/*/"venice-endpoint-control$exe"; do
+    [ -f "$p" ] && [ -x "$p" ] || continue
+    if [ -z "$older" ] || [ -n "$(find "$p" -prune -newer "$older" 2>/dev/null)" ]; then
+      older=$p
+    fi
+  done
+}
+
+[ "$cmd" = login ] && run_login "$@"
+
+# On Windows this launcher runs only under Git Bash, which the hooks need (Git for Windows is a prerequisite); doctor
+# says it is there. venice-endpoint-control.cmd, reached only without Git Bash, says Git for Windows is required.
+[ "$cmd" = doctor ] && [ -n "$exe" ] && echo "Git Bash: ok"
+
+# Fast path: the program depends only on VERSION and the data folder.
+if [ -n "$vdir" ]; then
+  prog=$vdir/venice-endpoint-control$exe
+  if [ -f "$prog" ] && [ -x "$prog" ]; then
+    [ "$cmd" = hook ] && [ "${2:-}" = SessionStart ] && sweep_old
+    exec "$prog" "$@"
+  fi
+fi
+
+newest_program
+if [ -n "$older" ]; then
+  [ "$cmd" = hook ] && [ -n "$vdir" ] && start_update "$older"
+  exec "$older" "$@"
+fi
+
+# No program: never signed in on this machine (or the data folder was cleared).
+case "$cmd" in
+  hook)
+    case "${2:-}" in
+      SessionStart)
+        # The launcher never blocks: block needs the program's own-command allow-list, or the user could not run
+        # /venice-endpoint-control:login. Under block it says so, on a second line of the notice.
+        mode=
+        if [ -f "$dir/SIGNED_OUT" ]; then
+          { IFS= read -r mode || :; } < "$dir/SIGNED_OUT"
+          mode=$(printf '%s' "$mode" | tr -d ' \t\r')
+        fi
+        notice=$hint
+        start_auto_signin && notice=$opening
+        if [ "$mode" = block ]; then
+          printf '{"systemMessage":"%s\\n%s"}\n' "$notice" "$allowed_until"
+        else
+          printf '{"systemMessage":"%s"}\n' "$notice"
+        fi
+        ;;
+    esac
+    exit 0
+    ;;
+  token)
+    exit 1
+    ;;
+  doctor)
+    echo "Not signed in. Run /venice-endpoint-control:login"
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac

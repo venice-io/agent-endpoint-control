@@ -1,0 +1,10 @@
+# The Windows launcher must have CRLF line endings (cmd.exe misreads labels in LF-only files), and the POSIX
+# launcher LF ones (a CR after #!/bin/sh breaks it under Git Bash), whatever core.autocrlf says on checkout.
+scripts/venice-endpoint-control.cmd text eol=crlf
+scripts/venice-endpoint-control text eol=lf
+# The files the launchers read stay LF too (the launchers also accept CRLF).
+scripts/checksums.txt text eol=lf
+scripts/VERSION text eol=lf
+scripts/SIGNED_OUT text eol=lf
+# The shell tests run under sh on Windows CI too, where a CRLF checkout breaks them.
+tests/*.sh text eol=lf
