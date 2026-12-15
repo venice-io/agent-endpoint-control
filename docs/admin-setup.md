@@ -52,6 +52,8 @@ In the EU, use `https://agentic.eu.venice.io` for `venice_url` and `https://agen
 
 The plugin sends the user's Venice token only to the Venice address and tenant the user signed in at. If `venice_url` or `tenant_id` changes after the sign-in (an edited setting, a project's settings file, a command run with other arguments), the plugin sends no token to the new address: the user counts as signed out there until they sign in again. `/venice-endpoint-control:login` and `/venice-endpoint-control:doctor` are pre-approved only with the exact arguments their command files pass, so an agent cannot run them against another address without a permission prompt. A user can still change the options and sign in at another address on purpose, which is why the options belong in managed settings.
 
+**Not yet verified:** that the `pluginConfigs` values in managed settings reach the plugin on every laptop, and that a user cannot replace them with their own. Until Venice confirms both, check one laptop after the rollout: after `/venice-endpoint-control:login`, `/venice-endpoint-control:doctor` should pass and name your tenant ID. If it does not, or if a user is asked for `tenant_id`, have users enter the two options when Claude Code asks for them.
+
 ## 3. Install for some users
 
 Pick one:
