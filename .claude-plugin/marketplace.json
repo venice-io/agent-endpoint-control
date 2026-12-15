@@ -6,7 +6,7 @@
       "name": "venice-endpoint-control",
       "source": "./plugins/claude-code",
       "description": "Venice Agent Endpoint Control: routes external-system access through the Venice Gateway, enforces tenant policy locally and reports session telemetry.",
-      "version": "0.1.1"
+      "version": "0.1.3"
     }
   ]
 }

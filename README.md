@@ -15,7 +15,7 @@ Your administrator sets the plugin up for your organization. The steps are in [d
 
 ## Sign in
 
-When you start Claude Code and are not signed in, the plugin opens the Venice sign-in page in your browser (at most once every 12 hours). If nothing opens, run `/venice-endpoint-control:login`; it opens the same page. After you sign in, the plugin downloads its program and the rules load.
+When you start Claude Code and are not signed in, the plugin opens the Venice sign-in page in your browser (on every session start while you are signed out). If nothing opens, run `/venice-endpoint-control:login`; it opens the same page. After you sign in, the plugin downloads its program and the rules load.
 
 ## How it gets its program
 

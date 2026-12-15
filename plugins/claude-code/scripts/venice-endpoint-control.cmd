@@ -15,6 +15,12 @@ rem - No program: hooks return at once and never block, whatever SIGNED_OUT says
 rem   is there, since only the program can let /venice-endpoint-control:login itself through). SessionStart shows the
 rem   sign-in hint, under block with a second line saying tool calls are allowed until then. token exits 1 with no
 rem   output, doctor says to sign in, anything else exits 0.
+rem - No program, and venice_url not set (only spaces, or an unsubstituted ${...}, counts as not set; unlike the POSIX
+rem   launcher, a tab does not count as blank) or, as far as cmd can tell, not of the form
+rem   <origin>/identity-gateway/<tenant>: SessionStart says instead that the plugin is not configured, says which of
+rem   the two and to contact the administrator. Signing in cannot fix that, so it is the whole notice, with no second
+rem   line under block; doctor prints the same text. This check is coarser than the POSIX launcher's; the program checks
+rem   the whole value.
 setlocal EnableExtensions DisableDelayedExpansion
 rem cmd looks for a command in the current folder before PATH: a project folder could hold its own certutil, where,
 rem forfiles or powershell. This turns that off for this script and everything it starts.
@@ -26,19 +32,21 @@ set "cmd=%~1"
 set "sub=%~2"
 set "hint=Venice: sign in with /venice-endpoint-control:login"
 set "allowed_until=Venice: tool calls are allowed until you sign in"
+rem The not-configured notice is not_configured_head, what is wrong with venice_url, then not_configured_tail.
+set "not_configured_head=Venice Agent Endpoint Control is not configured on this device ("
+set "not_configured_tail=), so your organization's rules are not applied. Contact your administrator."
 
 rem Settings: the plugin environment, then the command's flags. The data folder is CLAUDE_PLUGIN_DATA, else the
-rem value after --data-dir (the MCP headers helper and the slash commands).
+rem value after --data-dir (the MCP headers helper and the slash commands). venice_url is the Venice gateway URL with
+rem the tenant, <origin>/identity-gateway/<tenant>. It is copied through FOR, which expands no character in it, and
+rem expanded only once check_unsafe has found no character cmd treats as special in it.
 set "data=%CLAUDE_PLUGIN_DATA%"
-set "tenant=%CLAUDE_PLUGIN_OPTION_TENANT_ID%"
-set "venice=%CLAUDE_PLUGIN_OPTION_VENICE_URL%"
-set "client=%CLAUDE_PLUGIN_OPTION_CLIENT_ID%"
+set "venice="
+for /f "tokens=1* delims==" %%a in ('set CLAUDE_PLUGIN_OPTION_VENICE_URL 2^>nul') do if /i "%%a"=="CLAUDE_PLUGIN_OPTION_VENICE_URL" set "venice=%%b"
 :scan
 if [%1]==[] goto :scanned
 if "%~1"=="--data-dir" if not defined CLAUDE_PLUGIN_DATA set "data=%~2"
-if "%~1"=="--tenant" set "tenant=%~2"
 if "%~1"=="--venice-url" set "venice=%~2"
-if "%~1"=="--client-id" set "client=%~2"
 shift
 goto :scan
 :scanned
@@ -84,15 +92,28 @@ rem No program: never signed in on this machine (or the data folder was cleared)
 if /i "%cmd%"=="hook" goto :hook_no_program
 if /i "%cmd%"=="token" exit /b 1
 if /i not "%cmd%"=="doctor" exit /b 0
+call :check_venice
+if defined missing goto :doctor_not_configured
 echo Not signed in. Run /venice-endpoint-control:login
+exit /b 1
+
+rem What is wrong with venice_url may hold < and >, so FOR passes it to echo, which then does not read them as redirects.
+:doctor_not_configured
+for /f "delims=" %%m in ("%missing%") do echo %not_configured_head%%%m%not_configured_tail%
 exit /b 1
 
 :hook_no_program
 if /i not "%sub%"=="SessionStart" exit /b 0
+call :check_venice
+if defined missing goto :session_start_not_configured
 set "mode="
 if exist "%dir%SIGNED_OUT" for /f "usebackq tokens=1" %%m in ("%dir%SIGNED_OUT") do if not defined mode set "mode=%%m"
 if /i "%mode%"=="block" goto :session_start_block
 echo {"systemMessage":"%hint%"}
+exit /b 0
+
+:session_start_not_configured
+echo {"systemMessage":"%not_configured_head%%missing%%not_configured_tail%"}
 exit /b 0
 
 rem The \n is the JSON escape for the notice's second line, which echo prints as typed.
@@ -121,9 +142,14 @@ if not defined got goto :login_damaged
 rem Older certutil prints the hash with a space between bytes.
 set "got=%got: =%"
 if /i not "%got%"=="%want%" goto :login_damaged
-rem An empty --client-id counts as not given.
-"%helper%" login --data-dir "%data%" --plugin-root "%root%" --tenant "%tenant%" --venice-url "%venice%" --client-id "%client%"
+call :check_unsafe
+if defined unsafe goto :login_unsafe
+"%helper%" login --data-dir "%data%" --plugin-root "%root%" --venice-url "%venice%"
 exit /b %errorlevel%
+
+:login_unsafe
+echo venice-endpoint-control: venice_url is not valid: it must be ^<origin^>/identity-gateway/^<tenant-id^>. 1>&2
+exit /b 1
 
 :login_no_data
 echo venice-endpoint-control: no plugin data folder; run /venice-endpoint-control:login from Claude Code. 1>&2
@@ -164,4 +190,46 @@ rem while after an update. forfiles compares whole days, so "2 days" here is at 
 :sweep_old
 forfiles /p "%bindir%" /m "%version%" /d -2 >nul 2>&1 || exit /b 0
 forfiles /p "%bindir%" /d -2 /c "cmd /c if @isdir==TRUE if not @file==0x22%version%0x22 rd /s /q @path" >nul 2>&1
+exit /b 0
+
+rem check_venice sets missing to what is wrong with venice_url, as the not-configured notice names it, and clears it
+rem when the value passes this coarse check: https, or http for localhost or 127.0.0.1, a /identity-gateway/ path,
+rem no trailing slash, no space, credentials, query or fragment, and no character cmd treats as special
+rem (check_unsafe). A value of only spaces, or one left as an unsubstituted ${...} placeholder, is not set, as the
+rem program reads it. The sign-in helper and the program check the whole value, as the POSIX launcher does.
+:check_venice
+set "missing=venice_url is not set"
+if not defined venice exit /b 0
+call :check_unsafe
+if defined unsafe goto :venice_not_valid
+if "%venice:~0,2%"=="${" exit /b 0
+set "blank=%venice: =%"
+if not defined blank exit /b 0
+if not "%blank%"=="%venice%" goto :venice_not_valid
+set "scheme_ok="
+if /i "%venice:~0,6%"=="https:" if "%venice:~6,2%"=="//" set "scheme_ok=1"
+if /i "%venice:~0,5%"=="http:" if "%venice:~5,12%"=="//localhost:" set "scheme_ok=1"
+if /i "%venice:~0,5%"=="http:" if "%venice:~5,12%"=="//localhost/" set "scheme_ok=1"
+if /i "%venice:~0,5%"=="http:" if "%venice:~5,12%"=="//127.0.0.1:" set "scheme_ok=1"
+if /i "%venice:~0,5%"=="http:" if "%venice:~5,12%"=="//127.0.0.1/" set "scheme_ok=1"
+if not defined scheme_ok goto :venice_not_valid
+if "%venice:/identity-gateway/=%"=="%venice%" goto :venice_not_valid
+if "%venice:~-1%"=="/" goto :venice_not_valid
+if not "%venice:@=%"=="%venice%" goto :venice_not_valid
+if not "%venice:?=%"=="%venice%" goto :venice_not_valid
+if not "%venice:#=%"=="%venice%" goto :venice_not_valid
+set "missing="
+exit /b 0
+:venice_not_valid
+set "missing=venice_url is not valid: it must be <origin>/identity-gateway/<tenant-id>"
+exit /b 0
+
+rem check_unsafe sets unsafe when venice holds a character that could break this script once it is expanded: a double
+rem quote, ampersand, pipe, angle bracket, caret, percent sign or exclamation mark. set prints the value and findstr
+rem reads it, so nothing here expands it.
+:check_unsafe
+set "unsafe="
+if not defined venice exit /b 0
+set venice 2>nul | findstr /b /i /c:"venice=" | >nul findstr /r /c:"[&|<>^%%\"!]"
+if not errorlevel 1 set "unsafe=1"
 exit /b 0

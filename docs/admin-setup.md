@@ -4,10 +4,9 @@ This guide is for the administrator who rolls out the `venice-endpoint-control` 
 
 ## 1. What you need
 
-- Your Venice tenant ID.
-- Your region's Venice address, which serves the sign-in discovery, the program download, your rules, reporting and the Venice MCP gateway:
-  - US: `https://agentic.us.venice.io`
-  - EU: `https://agentic.eu.venice.io`
+- Your Venice gateway URL: your region's Venice address followed by `/identity-gateway/` and your Venice tenant ID. It is the same URL you use for the Venice MCP connector. The plugin uses its address for the sign-in discovery, the program download, your rules and reporting, and its tenant ID to choose which tenant's rules apply and where reports go:
+  - US: `https://agentic.us.venice.io/identity-gateway/<tenant-id>`
+  - EU: `https://agentic.eu.venice.io/identity-gateway/<tenant-id>`
 - Claude Code v2.1.295 or later on each laptop, on macOS, Linux or Windows. The plugin's tool-call hook relies on a hook setting (`onFailure`) that older versions do not have.
 - On Windows, Git for Windows on each laptop, alongside Claude Code. Without it, the Venice hooks cannot run, so Venice checks do not run on that machine, and `/venice-endpoint-control:login` is unavailable. Claude Code itself keeps working.
 - On Linux, a desktop session with a Secret Service keyring (for example GNOME Keyring or KWallet), and a browser on the same machine. The plugin keeps the user's long-lived Venice sign-in (the refresh token) only in the system keyring, never in a plain file, so it cannot sign in under WSL, over SSH, in a dev container or in Codespaces: `/venice-endpoint-control:login` stops at once with "Linux needs a Secret Service keyring (for example GNOME Keyring or KWallet) to store your Venice sign-in". On macOS the sign-in is kept in the login keychain, and on Windows in Credential Manager. The short-lived access token (about an hour) is cached beside the plugin's data, in `token.json`, readable only by the user (mode 0600), so tool calls need no keyring access; it is never written anywhere else.
@@ -22,7 +21,7 @@ Use managed settings. Paste the block below into one of:
   - Linux: `/etc/claude-code/managed-settings.json`
   - Windows: `C:\Program Files\ClaudeCode\managed-settings.json`
 
-This is the US block. Replace `<your Venice tenant ID>`.
+This is the US block. Replace `<tenant-id>` with your Venice tenant ID.
 
 ```json
 {
@@ -33,8 +32,8 @@ This is the US block. Replace `<your Venice tenant ID>`.
   "pluginConfigs": {
     "venice-endpoint-control@venice": {
       "options": {
-        "tenant_id": "<your Venice tenant ID>",
-        "venice_url": "https://agentic.us.venice.io"
+        "venice_url": "https://agentic.us.venice.io/identity-gateway/<tenant-id>",
+        "monitoring": false
       }
     }
   },
@@ -43,16 +42,16 @@ This is the US block. Replace `<your Venice tenant ID>`.
 }
 ```
 
-In the EU, use `https://agentic.eu.venice.io` for `venice_url` and `https://agentic.eu.venice.io/identity-gateway/*` for the `serverUrl`.
+In the EU, use `https://agentic.eu.venice.io/identity-gateway/<tenant-id>` for `venice_url` and `https://agentic.eu.venice.io/identity-gateway/*` for the `serverUrl`.
 
 - `extraKnownMarketplaces` adds this repository as the `venice` marketplace, and `"autoUpdate": true` keeps the plugin up to date.
 - `enabledPlugins` turns the plugin on for every user.
-- `pluginConfigs` sets the plugin's options. List both: the plugin has no default address, and Claude Code does not apply a plugin's default values to a plugin installed through managed settings anyway.
+- `pluginConfigs` sets the plugin's options. List both: `venice_url` has no default, and Claude Code does not apply a plugin's default values to a plugin installed through managed settings anyway. `venice_url` must be the whole gateway URL with the tenant ID; a plugin set to the address alone (`https://agentic.us.venice.io`) says at each Claude Code start that it is not configured. `monitoring` turns on a local log of the plugin's decisions for `/venice-endpoint-control:monitor`; leave it `false`.
 - `allowManagedMcpServersOnly` and `allowedMcpServers` let users connect only the MCP servers in the list. They block no other tool. Add the other MCP servers your organization approves to `allowedMcpServers`.
 
-The plugin sends the user's Venice token only to the Venice address and tenant the user signed in at. If `venice_url` or `tenant_id` changes after the sign-in (an edited setting, a project's settings file, a command run with other arguments), the plugin sends no token to the new address: the user counts as signed out there until they sign in again. `/venice-endpoint-control:login` and `/venice-endpoint-control:doctor` are pre-approved only with the exact arguments their command files pass, so an agent cannot run them against another address without a permission prompt. A user can still change the options and sign in at another address on purpose, which is why the options belong in managed settings.
+The plugin sends the user's Venice token only to the Venice address and tenant the user signed in at. If `venice_url` changes after the sign-in (an edited setting, a project's settings file, a command run with other arguments), the plugin sends no token to the new address or tenant: the user counts as signed out there until they sign in again. `/venice-endpoint-control:login` and `/venice-endpoint-control:doctor` are pre-approved only with the exact arguments their command files pass, so an agent cannot run them against another address without a permission prompt. A user can still change the options and sign in at another address on purpose, which is why the options belong in managed settings.
 
-**Not yet verified:** that the `pluginConfigs` values in managed settings reach the plugin on every laptop, and that a user cannot replace them with their own. Until Venice confirms both, check one laptop after the rollout: after `/venice-endpoint-control:login`, `/venice-endpoint-control:doctor` should pass and name your tenant ID. If it does not, or if a user is asked for `tenant_id`, have users enter the two options when Claude Code asks for them.
+**Not yet verified:** that the `pluginConfigs` values in managed settings reach the plugin on every laptop, and that a user cannot replace them with their own. Until Venice confirms both, check one laptop after the rollout: after `/venice-endpoint-control:login`, `/venice-endpoint-control:doctor` should pass and name your tenant ID. If it does not, or if a user is asked for `venice_url`, have users enter `venice_url` when Claude Code asks for it.
 
 ## 3. Install for some users
 
@@ -60,11 +59,11 @@ Pick one:
 
 - Use your device-management tool to send the file to a group of devices.
 - Use Claude Enterprise group targeting.
-- Ask users to do it themselves. Each user runs `/plugin marketplace add venice-io/agent-endpoint-control`, installs `venice-endpoint-control@venice`, and enters the two options from the block above.
+- Ask users to do it themselves. Each user runs `/plugin marketplace add venice-io/agent-endpoint-control`, installs `venice-endpoint-control@venice`, and enters `venice_url` from the block above.
 
 ## 4. First use
 
-When a user starts Claude Code and is not signed in yet, the plugin opens the Venice sign-in page in the browser on its own (at most once every 12 hours, and only in an interactive session on a machine with a browser, not in `claude -p`, CI or over SSH). Users can also run `/venice-endpoint-control:login` at any time; it opens the same page and waits for the user to sign in. The plugin then downloads its program and loads your rules. Then the user runs `/venice-endpoint-control:doctor` to check that everything works.
+When a user starts Claude Code and is not signed in yet, the plugin opens the Venice sign-in page in the browser on its own (on every session start while the user is signed out, and only in an interactive session on a machine with a browser, not in `claude -p`, CI or over SSH). Users can also run `/venice-endpoint-control:login` at any time; it opens the same page and waits for the user to sign in. The plugin then downloads its program and loads your rules. Then the user runs `/venice-endpoint-control:doctor` to check that everything works.
 
 Until a user signs in, the plugin applies no rules on that laptop and shows a reminder to sign in at each Claude Code start, or says the sign-in page is opening.
 
