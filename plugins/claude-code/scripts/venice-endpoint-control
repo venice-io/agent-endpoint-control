@@ -8,11 +8,17 @@
 # - Only an older version present: runs that one. A hook also starts `<older> update --version <VERSION>` detached,
 #   with every standard stream on /dev/null, at most once per 10 minutes (<data>/bin/.update-<VERSION>).
 # - No program: hooks return at once and never block, whatever SIGNED_OUT says (block applies once the program is
-#   there, since only the program can let /venice-endpoint-control:login itself through). SessionStart shows the sign-in hint,
-#   under block with a second line saying tool calls are allowed until then. In an interactive Claude Code session
-#   (CLAUDE_CODE_ENTRYPOINT=cli, not CI, not over SSH, a display on Linux) it also starts the sign-in helper detached, as
-#   login does, at most once per 12 hours (<data>/auto-signin.last), and the hint says the browser is opening. token
-#   exits 1 with no output so Claude Code shows the MCP server as not connected; doctor says to sign in.
+#   there, since only the program can let /venice-endpoint-control:login itself through). SessionStart shows the
+#   sign-in hint, under block with a second line saying tool calls are allowed until then. In an interactive Claude
+#   Code session (CLAUDE_CODE_ENTRYPOINT=cli, not CI, not over SSH, a display on Linux) it also starts the sign-in
+#   helper detached, as login does, at most once per 2 minutes (<data>/auto-signin.last), and the hint says the browser
+#   is opening. token exits 1 with no output so Claude Code shows the MCP server as not connected; doctor says to sign
+#   in.
+# - No program, and venice_url not set (blank, or an unsubstituted ${...}, counts as not set) or not of the form
+#   <origin>/identity-gateway/<tenant> (a bare origin, the setting's older form, included): SessionStart says instead
+#   that the plugin is not configured, says which of the two and to contact the administrator. Signing in cannot fix
+#   that, so it is the whole notice, with no second line under block, and no sign-in starts; doctor prints the same
+#   text.
 #
 # The launcher reads no secret and puts none on a command line.
 
@@ -21,6 +27,9 @@ cmd=${1:-}
 hint='Venice: sign in with /venice-endpoint-control:login'
 opening='Venice: opening sign-in in your browser. If nothing opens, run /venice-endpoint-control:login'
 allowed_until='Venice: tool calls are allowed until you sign in'
+# The not-configured notice is not_configured_head, what is wrong with venice_url, then not_configured_tail.
+not_configured_head='Venice Agent Endpoint Control is not configured on this device ('
+not_configured_tail="), so your organization's rules are not applied. Contact your administrator."
 exe=
 [ "${OS:-}" = Windows_NT ] && exe=.exe
 
@@ -136,13 +145,11 @@ check_helper() {
   return 0
 }
 
-# helper_login runs the checked helper's login with the plugin's settings ($tenant, $venice, $client): in place of this
-# launcher when $1 is exec, else detached in the background with every standard stream on /dev/null.
+# helper_login runs the checked helper's login with the plugin's setting ($venice, venice_url): in place of this launcher
+# when $1 is exec, else detached in the background with every standard stream on /dev/null.
 helper_login() {
   how=$1
-  # An unset client ID is left out.
-  set -- --data-dir "$data" --plugin-root "$root" --tenant "$tenant" --venice-url "$venice"
-  [ -n "$client" ] && set -- "$@" --client-id "$client"
+  set -- --data-dir "$data" --plugin-root "$root" --venice-url "$venice"
   [ "$how" = exec ] && exec "$helper" login "$@"
   (
     trap '' HUP
@@ -150,27 +157,74 @@ helper_login() {
   ) < /dev/null > /dev/null 2>&1 &
 }
 
-# plugin_settings reads the plugin's settings from the plugin environment Claude Code gives hooks.
+# plugin_settings sets venice to the plugin's setting, venice_url: the plugin environment Claude Code gives hooks,
+# overridden by the command's --venice-url flag, which the slash commands pass since their shell gets no plugin
+# environment (--data-dir and --monitoring are not the helper's settings). It drops the leading and trailing white space
+# the program also ignores: a value of only white space counts as not set, and so does one left as an unsubstituted
+# ${...} placeholder, as the program reads it.
 plugin_settings() {
-  tenant=${CLAUDE_PLUGIN_OPTION_TENANT_ID:-}
   venice=${CLAUDE_PLUGIN_OPTION_VENICE_URL:-}
-  client=${CLAUDE_PLUGIN_OPTION_CLIENT_ID:-}
-}
-
-# run_login checks the sign-in helper against checksums.txt and runs it with the plugin's settings, taken from the
-# command's flags (--tenant, --venice-url, --client-id; --monitoring is not the helper's) or the plugin environment.
-run_login() {
-  shift
-  plugin_settings
   while [ $# -gt 0 ]; do
     case "$1" in
-      --tenant) [ $# -gt 1 ] && tenant=$2 && shift ;;
       --venice-url) [ $# -gt 1 ] && venice=$2 && shift ;;
-      --client-id) [ $# -gt 1 ] && client=$2 && shift ;;
       --data-dir | --monitoring) [ $# -gt 1 ] && shift ;;
     esac
     shift
   done
+  venice=${venice#"${venice%%[![:space:]]*}"}
+  venice=${venice%"${venice##*[![:space:]]}"}
+  case $venice in "\${"*) venice= ;; esac
+}
+
+# gateway_configured succeeds when $venice (trimmed, plugin_settings) passes the checks venice.ParseGatewayURL makes
+# (program/internal/gatewayurl): <scheme>://<host>[:<port>]/identity-gateway/<tenant> with no trailing slash, https
+# for any host or http for localhost or 127.0.0.1 only (the scheme in any case), no credentials, query or fragment,
+# no white space and no "..", and the tenant of letters, digits and . _ - starting with a letter or digit, at most 128
+# characters. A bare origin (the setting's older form) fails. The port is not checked: the program checks the rest.
+gateway_configured() {
+  case "$venice" in
+    *[[:space:]]* | *[[:cntrl:]]* | *'?'* | *'#'* | *..* | */) return 1 ;;
+  esac
+  gw_scheme=${venice%%://*}
+  [ "$gw_scheme" != "$venice" ] || return 1
+  gw_scheme=$(printf '%s' "$gw_scheme" | tr '[:upper:]' '[:lower:]')
+  gw_rest=${venice#*://}
+  gw_authority=${gw_rest%%/*}
+  [ "$gw_authority" != "$gw_rest" ] || return 1
+  case "$gw_authority" in
+    *@*) return 1 ;;
+    \[*) gw_host=${gw_authority%%]*} && gw_host=${gw_host#\[} ;;
+    *) gw_host=${gw_authority%%:*} ;;
+  esac
+  [ -n "$gw_host" ] || return 1
+  case "$gw_scheme" in
+    https) ;;
+    http) [ "$gw_host" = localhost ] || [ "$gw_host" = 127.0.0.1 ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  gw_tenant=${gw_rest#"$gw_authority"/identity-gateway/}
+  [ "$gw_tenant" != "$gw_rest" ] && [ ${#gw_tenant} -le 128 ] || return 1
+  case "$gw_tenant" in
+    '' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  return 0
+}
+
+# missing_settings sets missing to what is wrong with $venice (plugin_settings), as the not-configured notice says it,
+# or to nothing when it is a Venice gateway URL (gateway_configured).
+missing_settings() {
+  missing=
+  if [ -z "$venice" ]; then
+    missing='venice_url is not set'
+  elif ! gateway_configured; then
+    missing='venice_url is not valid: it must be <origin>/identity-gateway/<tenant-id>'
+  fi
+}
+
+# run_login checks the sign-in helper against checksums.txt and runs it with the plugin's setting (plugin_settings).
+run_login() {
+  shift
+  plugin_settings "$@"
   if [ -z "$data" ]; then
     echo "venice-endpoint-control: no plugin data folder; run /venice-endpoint-control:login from Claude Code." >&2
     exit 1
@@ -195,15 +249,14 @@ interactive() {
   return 0
 }
 
-# start_auto_signin starts the checked sign-in helper detached, as login runs it, when the session is interactive, a
-# tenant and the Venice address are set and none was started from this data folder in the last 12 hours (<data>/auto-signin.last, which the
-# program's SessionStart also uses). It succeeds only when it started the helper.
+# start_auto_signin starts the checked sign-in helper detached, as login runs it, with the setting the caller read
+# (plugin_settings) and found valid (gateway_configured), when the session is interactive and none was started from
+# this data folder in the last 2 minutes (<data>/auto-signin.last, which the program's SessionStart also uses). It
+# succeeds only when it started the helper.
 start_auto_signin() {
   [ -n "$data" ] && interactive || return 1
-  plugin_settings
-  [ -n "$tenant" ] && [ -n "$venice" ] || return 1
   marker=$data/auto-signin.last
-  [ -z "$(find "$marker" -prune -mmin -720 2>/dev/null)" ] || return 1
+  [ -z "$(find "$marker" -prune -mmin -2 2>/dev/null)" ] || return 1
   check_helper || return 1
   mkdir -p "$data" 2>/dev/null
   : > "$marker" 2>/dev/null || return 1
@@ -278,6 +331,13 @@ case "$cmd" in
   hook)
     case "${2:-}" in
       SessionStart)
+        # Not configured is the whole notice: signing in cannot fix it.
+        plugin_settings
+        missing_settings
+        if [ -n "$missing" ]; then
+          printf '{"systemMessage":"%s%s%s"}\n' "$not_configured_head" "$missing" "$not_configured_tail"
+          exit 0
+        fi
         # The launcher never blocks: block needs the program's own-command allow-list, or the user could not run
         # /venice-endpoint-control:login. Under block it says so, on a second line of the notice.
         mode=
@@ -300,7 +360,13 @@ case "$cmd" in
     exit 1
     ;;
   doctor)
-    echo "Not signed in. Run /venice-endpoint-control:login"
+    plugin_settings "$@"
+    missing_settings
+    if [ -n "$missing" ]; then
+      echo "$not_configured_head$missing$not_configured_tail"
+    else
+      echo "Not signed in. Run /venice-endpoint-control:login"
+    fi
     exit 1
     ;;
   *)
