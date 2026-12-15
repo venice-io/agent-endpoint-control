@@ -28,3 +28,11 @@ When a new plugin version arrives, the plugin downloads the matching program in 
 ## Report a problem
 
 Contact your Venice representative.
+
+## Security
+
+To report a security vulnerability, follow [SECURITY.md](SECURITY.md). Please do not open a public issue for it.
+
+## License
+
+The plugin is proprietary software of Venice, free to install and use with a Venice account. See [LICENSE](LICENSE).
