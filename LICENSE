@@ -1,0 +1,28 @@
+Venice Agent Endpoint Control for Claude Code
+
+Copyright (c) 2026 Venice. All rights reserved.
+
+This repository and everything in it (the plugin, its scripts and configuration, the sign-in helpers and the
+documentation), and the program the plugin downloads from Venice, together "the Software", are proprietary to Venice,
+except third-party components, which are under their own licenses (see THIRD_PARTY_NOTICES). The Software is not open
+source.
+
+1. Use. If you or your organization have a Venice account, you may install and use the Software, free of charge,
+   to connect Claude Code to that account, subject to the Venice terms of use at https://www.venice.io/terms-of-use
+   (the "Terms"). This includes making the copies needed to install it, deploying it unmodified to your own
+   organization's devices (for example by cloning this repository into an internal marketplace, through managed
+   settings or device management, or by pinning a release by its SHA), and configuring it through its options. Your
+   use of the Software is governed by the Terms.
+
+2. Restrictions. Except as clause 1 or the Terms allow, or applicable law expressly permits despite this restriction,
+   you may not distribute, sublicense, sell or otherwise make the Software available outside your organization, modify
+   it, reverse engineer, decompile or disassemble it, or create derivative works of it.
+
+3. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+   LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT.
+
+4. Limitation of liability. TO THE MAXIMUM EXTENT PERMITTED BY LAW, IN NO EVENT SHALL VENICE OR ITS SUPPLIERS BE
+   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OF OR OTHER DEALINGS IN THE SOFTWARE.
+
+All rights not expressly granted here are reserved by Venice.
