@@ -1,12 +1,12 @@
 ---
 description: Check Venice Agent Endpoint Control setup (Venice address, sign-in, gateway, policy bundle, event upload).
-allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control" doctor --data-dir "${CLAUDE_PLUGIN_DATA}" --venice-url '${user_config.venice_url}' --monitoring '${user_config.monitoring}')
+allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control" doctor --data-dir "${CLAUDE_PLUGIN_DATA}" --venice-url '${user_config.venice_url}' --debug-log '${user_config.debug_log}')
 ---
 
-Run this exact command once and report its output verbatim. Do not change, add or drop any argument.
+Run this exact command once and report its output verbatim, inside a ```text code block so the Venice logo at the top keeps its shape. Do not change, add or drop any argument.
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control" doctor --data-dir "${CLAUDE_PLUGIN_DATA}" --venice-url '${user_config.venice_url}' --monitoring '${user_config.monitoring}'
+"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control" doctor --data-dir "${CLAUDE_PLUGIN_DATA}" --venice-url '${user_config.venice_url}' --debug-log '${user_config.debug_log}'
 ```
 
 If it reports that the Venice address is not set or invalid, tell the user to ask their Venice admin to set the

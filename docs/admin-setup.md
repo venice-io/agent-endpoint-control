@@ -33,7 +33,7 @@ This is the US block. Replace `<tenant-id>` with your Venice tenant ID.
     "venice-endpoint-control@venice": {
       "options": {
         "venice_url": "https://agentic.us.venice.io/identity-gateway/<tenant-id>",
-        "monitoring": false
+        "debug_log": false
       }
     }
   },
@@ -46,7 +46,7 @@ In the EU, use `https://agentic.eu.venice.io/identity-gateway/<tenant-id>` for `
 
 - `extraKnownMarketplaces` adds this repository as the `venice` marketplace, and `"autoUpdate": true` keeps the plugin up to date.
 - `enabledPlugins` turns the plugin on for every user.
-- `pluginConfigs` sets the plugin's options. List both: `venice_url` has no default, and Claude Code does not apply a plugin's default values to a plugin installed through managed settings anyway. `venice_url` must be the whole gateway URL with the tenant ID; a plugin set to the address alone (`https://agentic.us.venice.io`) says at each Claude Code start that it is not configured. `monitoring` turns on a local log of the plugin's decisions for `/venice-endpoint-control:monitor`; leave it `false`.
+- `pluginConfigs` sets the plugin's options. List both: `venice_url` has no default, and Claude Code does not apply a plugin's default values to a plugin installed through managed settings anyway. `venice_url` must be the whole gateway URL with the tenant ID; a plugin set to the address alone (`https://agentic.us.venice.io`) says at each Claude Code start that it is not configured. `debug_log` turns on a local log, on the laptop only, of why each tool call was allowed or blocked (`/venice-endpoint-control:debug-log` shows it); leave it `false` unless Venice support asks.
 - `allowManagedMcpServersOnly` and `allowedMcpServers` let users connect only the MCP servers in the list. They block no other tool. Add the other MCP servers your organization approves to `allowedMcpServers`.
 - Venice's **Never bypass Venice Gateway** setting (on by default) makes the plugin deny any MCP server tool that is not behind the Venice Gateway. It does not block commands or web requests: your endpoint rules decide those. With no rules, every command and web request runs and only `mcp__*` tools are checked, so an MCP server reached through the shell (`npx`, `claude mcp`, `curl`) needs a deny rule.
 

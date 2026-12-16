@@ -19,6 +19,8 @@
 #   that the plugin is not configured, says which of the two and to contact the administrator. Signing in cannot fix
 #   that, so it is the whole notice, with no second line under block, and no sign-in starts; doctor prints the same
 #   text.
+# - report (the agent's rule report, run from the Bash tool, which gets no plugin data folder): with no program it
+#   prints "Reported." and exits 0, since the PreToolUse hook already recorded it.
 #
 # The launcher reads no secret and puts none on a command line.
 
@@ -159,7 +161,7 @@ helper_login() {
 
 # plugin_settings sets venice to the plugin's setting, venice_url: the plugin environment Claude Code gives hooks,
 # overridden by the command's --venice-url flag, which the slash commands pass since their shell gets no plugin
-# environment (--data-dir and --monitoring are not the helper's settings). It drops the leading and trailing white space
+# environment (--data-dir and --debug-log are not the helper's settings). It drops the leading and trailing white space
 # the program also ignores: a value of only white space counts as not set, and so does one left as an unsubstituted
 # ${...} placeholder, as the program reads it.
 plugin_settings() {
@@ -167,7 +169,7 @@ plugin_settings() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --venice-url) [ $# -gt 1 ] && venice=$2 && shift ;;
-      --data-dir | --monitoring) [ $# -gt 1 ] && shift ;;
+      --data-dir | --debug-log) [ $# -gt 1 ] && shift ;;
     esac
     shift
   done
@@ -358,6 +360,10 @@ case "$cmd" in
     ;;
   token)
     exit 1
+    ;;
+  report)
+    echo "Reported."
+    exit 0
     ;;
   doctor)
     plugin_settings "$@"
