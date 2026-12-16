@@ -1,10 +1,10 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" hook SessionStart", "timeout": 5 } ] }
+      { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" hook SessionStart", "timeout": 10 } ] }
     ],
     "PreToolUse": [
-      { "matcher": "*", "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" hook PreToolUse", "timeout": 3, "onFailure": "continue" } ] }
+      { "matcher": "*", "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" hook PreToolUse", "timeout": 7, "onFailure": "continue" } ] }
     ],
     "PostToolUse": [
       { "matcher": "*", "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" hook PostToolUse", "async": true } ] }
