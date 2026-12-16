@@ -1,6 +1,6 @@
 {
   "name": "venice-endpoint-control",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Venice Agent Endpoint Control: routes external-system access through the Venice Gateway, enforces tenant policy locally and reports session telemetry.",
   "userConfig": {
     "venice_url": {
