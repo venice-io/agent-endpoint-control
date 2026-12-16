@@ -48,6 +48,7 @@ In the EU, use `https://agentic.eu.venice.io/identity-gateway/<tenant-id>` for `
 - `enabledPlugins` turns the plugin on for every user.
 - `pluginConfigs` sets the plugin's options. List both: `venice_url` has no default, and Claude Code does not apply a plugin's default values to a plugin installed through managed settings anyway. `venice_url` must be the whole gateway URL with the tenant ID; a plugin set to the address alone (`https://agentic.us.venice.io`) says at each Claude Code start that it is not configured. `monitoring` turns on a local log of the plugin's decisions for `/venice-endpoint-control:monitor`; leave it `false`.
 - `allowManagedMcpServersOnly` and `allowedMcpServers` let users connect only the MCP servers in the list. They block no other tool. Add the other MCP servers your organization approves to `allowedMcpServers`.
+- Venice's **Never bypass Venice Gateway** setting (on by default) makes the plugin deny any MCP server tool that is not behind the Venice Gateway. It does not block commands or web requests: your endpoint rules decide those. With no rules, every command and web request runs and only `mcp__*` tools are checked, so an MCP server reached through the shell (`npx`, `claude mcp`, `curl`) needs a deny rule.
 
 The plugin sends the user's Venice token only to the Venice address and tenant the user signed in at. If `venice_url` changes after the sign-in (an edited setting, a project's settings file, a command run with other arguments), the plugin sends no token to the new address or tenant: the user counts as signed out there until they sign in again. `/venice-endpoint-control:login` and `/venice-endpoint-control:doctor` are pre-approved only with the exact arguments their command files pass, so an agent cannot run them against another address without a permission prompt. A user can still change the options and sign in at another address on purpose, which is why the options belong in managed settings.
 
@@ -59,7 +60,22 @@ Pick one:
 
 - Use your device-management tool to send the file to a group of devices.
 - Use Claude Enterprise group targeting.
-- Ask users to do it themselves. Each user runs `/plugin marketplace add venice-io/agent-endpoint-control`, installs `venice-endpoint-control@venice`, and enters `venice_url` from the block above.
+- Ask users to install it themselves, as below.
+
+### Without device management
+
+Each user installs the plugin once, on their own laptop. Claude Code in the terminal, the Claude Desktop app's Code tab (local sessions) and the VS Code extension share the same settings, so the plugin works in all three. In a terminal, the user runs (with your tenant ID; EU tenants use `agentic.eu.venice.io`):
+
+```
+claude plugin marketplace add venice-io/agent-endpoint-control
+claude plugin install venice-endpoint-control@venice --config venice_url=https://agentic.us.venice.io/identity-gateway/<tenant-id>
+```
+
+Then they restart Claude Code (or the Desktop app). Desktop app users run the same two commands in a terminal; the plugin then appears in the Code tab.
+
+From inside Claude Code instead: `/plugin marketplace add venice-io/agent-endpoint-control`, then `/plugin install venice-endpoint-control@venice`, and enter `venice_url` when asked. To change it later: `/plugin configure venice-endpoint-control@venice`.
+
+Installed this way, the plugin does not update on its own: users run `claude plugin marketplace update venice` to get a new version. Users can also change `venice_url` themselves. The plugin is not available in the Desktop app's WSL or cloud sessions.
 
 ## 4. First use
 
