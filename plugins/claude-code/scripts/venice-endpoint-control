@@ -313,6 +313,13 @@ newest_program() {
 # says it is there. venice-endpoint-control.cmd, reached only without Git Bash, says Git for Windows is required.
 [ "$cmd" = doctor ] && [ -n "$exe" ] && echo "Git Bash: ok"
 
+# doctor shows the program version this plugin names (VERSION) beside the running one: the slash command's shell gets no
+# plugin folder, so the launcher, which reads VERSION anyway, passes it.
+if [ "$cmd" = doctor ] && [ -n "$version" ]; then
+  VENICE_PLUGIN_VERSION=$version
+  export VENICE_PLUGIN_VERSION
+fi
+
 # Fast path: the program depends only on VERSION and the data folder.
 if [ -n "$vdir" ]; then
   prog=$vdir/venice-endpoint-control$exe
