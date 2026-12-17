@@ -5,8 +5,18 @@
 # - login: runs the plugin's sign-in helper (bin/<os>-<arch>/venice-endpoint-control-signin) after checking it against
 #   checksums.txt (signin/<os>-<arch>). The helper signs in, downloads and checks the program, and stores the session.
 # - The program for VERSION (<data>/bin/<VERSION>/venice-endpoint-control) present: runs it.
-# - Only an older version present: runs that one. A hook also starts `<older> update --version <VERSION>` detached,
-#   with every standard stream on /dev/null, at most once per 10 minutes (<data>/bin/.update-<VERSION>).
+# - Only an older version present, and venice_url valid: the checked sign-in helper installs the program for VERSION
+#   (`install`, with the stored sign-in, no browser), at most once per 10 minutes (<data>/bin/.update-<VERSION>) except
+#   for doctor. doctor waits up to 10 s for it, the other non-hook commands but token up to 5 s; every hook (SessionStart
+#   included: its 10 s timeout leaves no room beside the program's own 9 s) and token (the MCP headers helper, which
+#   reads venice_url from CLAUDE_CODE_MCP_SERVER_URL as the program does) start it detached and run the older program.
+#   An install still running is never killed. If the helper fails its checksum, that is written to
+#   <data>/bin/.update-<VERSION>.err and a hook starts `<older> update --version <VERSION>` instead. A failed install
+#   leaves its error in the same file (the helper's own line, or, when the helper wrote none or did not exit with its
+#   own failure status, the status it exited with), which doctor shows; doctor on a program released before 0.2.9,
+#   which does not read that file, gets the line from the launcher first.
+# - Otherwise, with only an older version present: runs the newest one. A program released before --debug-log replaced
+#   --monitoring (0.2.2) gets --monitoring in its place, so the doctor and debug-log slash commands still run on it.
 # - No program: hooks return at once and never block, whatever SIGNED_OUT says (block applies once the program is
 #   there, since only the program can let /venice-endpoint-control:login itself through). SessionStart shows the
 #   sign-in hint, under block with a second line saying tool calls are allowed until then. In an interactive Claude
@@ -141,6 +151,7 @@ check_helper() {
   got=$(sha256_of "$helper")
   if [ -z "$want" ] || [ "$got" != "$want" ]; then
     err="The Venice plugin files look damaged; reinstall the plugin."
+    checksum_failed=yes
     return 1
   fi
   [ -x "$helper" ] || chmod 0755 "$helper" 2>/dev/null
@@ -166,6 +177,9 @@ helper_login() {
 # ${...} placeholder, as the program reads it.
 plugin_settings() {
   venice=${CLAUDE_PLUGIN_OPTION_VENICE_URL:-}
+  # The MCP headers helper (token) gets no plugin option: Claude Code sets CLAUDE_CODE_MCP_SERVER_URL to the server url,
+  # venice_url as written, which the program's token reads too.
+  [ -n "$venice" ] || [ "$cmd" != token ] || venice=${CLAUDE_CODE_MCP_SERVER_URL:-}
   while [ $# -gt 0 ]; do
     case "$1" in
       --venice-url) [ $# -gt 1 ] && venice=$2 && shift ;;
@@ -261,7 +275,8 @@ start_auto_signin() {
   [ -z "$(find "$marker" -prune -mmin -2 2>/dev/null)" ] || return 1
   check_helper || return 1
   mkdir -p "$data" 2>/dev/null
-  : > "$marker" 2>/dev/null || return 1
+  # In braces: ":" is a special builtin, whose failed redirection exits a POSIX shell (dash) before "||" is reached.
+  { true > "$marker"; } 2>/dev/null || return 1
   helper_login start
 }
 
@@ -273,18 +288,86 @@ sweep_old() {
   for d in "$bindir"/*; do
     if [ -d "$d" ] && [ "$d" != "$vdir" ] && [ -n "$(older_than "$d" 1440)" ]; then
       rm -rf "$d" 2>/dev/null
-      rm -f "$bindir/.update-${d##*/}" 2>/dev/null
+      rm -f "$bindir/.update-${d##*/}" "$bindir/.update-${d##*/}.err" "$bindir/.install-${d##*/}".*.done 2>/dev/null
     fi
   done
 }
 
-# start_update starts `$1 update --version <VERSION>` detached, with every standard stream on /dev/null so Claude Code
-# does not wait for it, unless one was started in the last 10 minutes. The update holds a per-version lock, so two
-# hooks that race here still download once.
+# update_marker_fresh succeeds when an install of the program for VERSION was started in the last 10 minutes
+# (<data>/bin/.update-<VERSION>).
+update_marker_fresh() {
+  [ -n "$(find "$bindir/.update-$version" -prune -mmin -10 2>/dev/null)" ]
+}
+
+# helper_checked runs check_helper once per launch and repeats its answer: it hashes the whole helper. A helper that
+# fails its checksum is recorded in <data>/bin/.update-<VERSION>.err, the install's error file, so doctor shows it.
+helper_checked() {
+  if [ -z "${helper_state:-}" ]; then
+    helper_state=bad
+    checksum_failed=
+    if check_helper; then
+      helper_state=ok
+    elif [ -n "$checksum_failed" ]; then
+      { printf '%s\n' "The sign-in helper failed its checksum; reinstall the venice-endpoint-control plugin" \
+        > "$bindir/.update-$version.err"; } 2>/dev/null
+    fi
+  fi
+  [ "$helper_state" = ok ]
+}
+
+# helper_install runs the checked helper's install of the program for VERSION with the plugin's setting ($venice), with
+# every standard stream on /dev/null and HUP ignored, so it outlives this launcher. When $1 is given, that file is
+# created once the install ends, whatever its outcome. The helper writes its own line to <data>/bin/.update-<VERSION>.err
+# when it fails (exit 1); a helper that could not run, crashed, was killed or wrote no line gets one naming its exit
+# status, so no failed install goes unseen.
+helper_install() {
+  (
+    trap '' HUP
+    "$helper" install --data-dir "$data" --plugin-root "$root" --venice-url "$venice"
+    status=$?
+    errf=$bindir/.update-$version.err
+    if [ "$status" -ne 0 ] && { [ "$status" -ne 1 ] || [ ! -s "$errf" ]; }; then
+      { printf '%s\n' "Installing the Venice program failed: the sign-in helper exited with status $status" > "$errf"; } 2>/dev/null
+    fi
+    [ -z "$1" ] || { true > "$1"; } 2>/dev/null
+  ) < /dev/null > /dev/null 2>&1 &
+}
+
+# install_now runs the helper's install of the program for VERSION and waits for it at most $1 seconds, polling once a
+# second: POSIX sh has no timeout, and macOS has no timeout command. It does nothing when venice_url is not valid
+# (plugin_settings, missing_settings) or the helper fails its check, and, unless the command is doctor, when an install
+# was started in the last 10 minutes. An install still running when the wait ends is left running: killing it could
+# cut off a sign-in refresh mid-flight. The caller then looks for the program.
+install_now() {
+  [ -z "$missing" ] || return 0
+  [ "$cmd" = doctor ] || ! update_marker_fresh || return 0
+  helper_checked || return 0
+  { true > "$bindir/.update-$version"; } 2>/dev/null || return 0
+  done_file=$bindir/.install-$version.$$.done
+  rm -f "$done_file" 2>/dev/null
+  helper_install "$done_file"
+  waited=0
+  while [ ! -e "$done_file" ] && [ "$waited" -lt "$1" ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  [ -e "$done_file" ] && rm -f "$done_file" 2>/dev/null
+  return 0
+}
+
+# start_update starts the install of the program for VERSION detached, with every standard stream on /dev/null so
+# Claude Code does not wait for it, unless one was started in the last 10 minutes or venice_url is not valid
+# (missing_settings). It runs the checked helper's install, or, when the helper fails its check, `$1 update --version
+# <VERSION>` (the older program's own update). Both hold a per-version lock, so two hooks that race here still
+# download once.
 start_update() {
-  marker=$bindir/.update-$version
-  [ -z "$(find "$marker" -prune -mmin -10 2>/dev/null)" ] || return 0
-  : > "$marker" 2>/dev/null || return 0
+  update_marker_fresh && return 0
+  [ -z "$missing" ] || return 0
+  { true > "$bindir/.update-$version"; } 2>/dev/null || return 0
+  if helper_checked; then
+    helper_install ''
+    return 0
+  fi
   root=$(CDPATH='' cd -- "$dir/.." && pwd) || return 0
   (
     trap '' HUP
@@ -293,6 +376,28 @@ start_update() {
     export CLAUDE_PLUGIN_DATA CLAUDE_PLUGIN_ROOT
     exec "$1" update --version "$version"
   ) < /dev/null > /dev/null 2>&1 &
+}
+
+# predates_debug_log succeeds when program version $1 is a release from before --debug-log replaced --monitoring in
+# 0.2.2 (0.1.x, 0.2.0 and 0.2.1): those programs refuse --debug-log as an unknown flag. A version that is not plain
+# numbers (a development build) does not.
+predates_debug_log() {
+  case "$1" in
+    *[!0-9.]*) return 1 ;;
+    0.1.* | 0.2.0 | 0.2.1) return 0 ;;
+  esac
+  return 1
+}
+
+# predates_update_err succeeds when program version $1 is a release from before its doctor showed a failed install's
+# <data>/bin/.update-<VERSION>.err (0.2.9): 0.1.x and 0.2.0 to 0.2.8. A version that is not plain numbers (a
+# development build) does not.
+predates_update_err() {
+  case "$1" in
+    *[!0-9.]*) return 1 ;;
+    0.1.* | 0.2.[0-8]) return 0 ;;
+  esac
+  return 1
 }
 
 # newest_program sets older to the most recently changed runnable program under <data>/bin, if any.
@@ -330,8 +435,49 @@ if [ -n "$vdir" ]; then
 fi
 
 newest_program
+if [ -n "$older" ] && [ -n "$vdir" ]; then
+  plugin_settings "$@"
+  missing_settings
+  # doctor waits longest: the user asked for it. SessionStart's hook timeout is 10 s and the program still has to run.
+  # Every hook starts it in the background: SessionStart's 10 s timeout is the program's own 9 s network budget plus
+  # its reserve, with nothing left to wait for an install.
+  wait_for=
+  case "$cmd" in
+    doctor) wait_for=10 ;;
+    hook) ;;
+    token) ;; # the MCP headers helper: Claude Code waits on it, so the install only starts in the background
+    *) wait_for=5 ;;
+  esac
+  [ -z "$wait_for" ] || install_now "$wait_for"
+  if [ -f "$prog" ] && [ -x "$prog" ]; then
+    exec "$prog" "$@"
+  fi
+  case "$cmd" in hook | token) start_update "$older" ;; esac
+fi
 if [ -n "$older" ]; then
-  [ "$cmd" = hook ] && [ -n "$vdir" ] && start_update "$older"
+  # An older program may not know a flag the plugin's slash commands now pass: one from before 0.2.2 gets
+  # --monitoring for --debug-log. The arguments are rebuilt in place (POSIX sh has no arrays): the for list is
+  # expanded once, so each shift drops an original argument while set -- appends its replacement.
+  older_version=${older%/*}
+  older_version=${older_version##*/}
+  if [ "$older_version" != "$version" ] && predates_debug_log "$older_version"; then
+    for a in "$@"; do
+      shift
+      case "$a" in
+        --debug-log) set -- "$@" --monitoring ;;
+        --debug-log=*) set -- "$@" "--monitoring=${a#--debug-log=}" ;;
+        *) set -- "$@" "$a" ;;
+      esac
+    done
+  fi
+  # A program released before 0.2.9 does not show a failed install of VERSION: doctor prints it here, once.
+  if [ "$cmd" = doctor ] && [ -n "$version" ] && [ "$older_version" != "$version" ] && predates_update_err "$older_version" &&
+    [ -f "$bindir/.update-$version.err" ]; then
+    update_err=
+    { IFS= read -r update_err || :; } < "$bindir/.update-$version.err" 2>/dev/null
+    update_err=$(printf '%s' "$update_err" | tr -d '[:cntrl:]')
+    [ -z "$update_err" ] || printf '%s\n' "Program update to $version failed: $update_err"
+  fi
   exec "$older" "$@"
 fi
 
