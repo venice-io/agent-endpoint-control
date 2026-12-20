@@ -15,7 +15,8 @@ Your administrator sets the plugin up for your organization. The steps, and how 
 ### What you need
 
 - A Venice tenant.
-- Claude Code v2.1.295 or later, on macOS, Linux or Windows. Linux needs a desktop session with a system keyring.
+- Claude Code v2.1.295 or later, on macOS or Linux. Linux needs a desktop session with a system keyring.
+- Windows is not supported. On Windows laptops your organization's rules are not applied.
 
 ### Sign in
 
