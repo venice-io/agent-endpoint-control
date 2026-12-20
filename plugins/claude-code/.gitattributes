@@ -6,5 +6,6 @@ scripts/venice-endpoint-control text eol=lf
 scripts/checksums.txt text eol=lf
 scripts/VERSION text eol=lf
 scripts/SIGNED_OUT text eol=lf
+scripts/RULES_UNAVAILABLE text eol=lf
 # The shell tests run under sh on Windows CI too, where a CRLF checkout breaks them.
 tests/*.sh text eol=lf
