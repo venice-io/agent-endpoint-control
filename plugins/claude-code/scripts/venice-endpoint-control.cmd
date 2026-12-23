@@ -196,13 +196,13 @@ rem start_update starts the install of the program for VERSION in the background
 rem Claude Code does not wait for it, unless one was started in the last 10 minutes or venice_url does not pass
 rem check_venice: the checked sign-in helper's install (check_helper), or "<older> update --version <VERSION>" when the
 rem helper fails its check. Both hold a per-version lock, so two hooks that race here still download once. cmd has no
-rem minute arithmetic, so PowerShell reads the marker's age; if it cannot, the marker counts as old and the install
-rem starts.
+rem minute arithmetic, so PowerShell reads the marker's age; if it cannot, or the marker is dated in the future, the
+rem marker counts as old and the install starts.
 :start_update
 set "marker=%bindir%\.update-%version%"
 if not exist "%marker%" goto :spawn_update
 set "VENICE_ENDPOINT_CONTROL_MARKER=%marker%"
-powershell -NoProfile -NonInteractive -Command "if (((Get-Date) - (Get-Item -LiteralPath $env:VENICE_ENDPOINT_CONTROL_MARKER -Force).LastWriteTime).TotalMinutes -lt 10) { exit 0 } else { exit 1 }" <nul >nul 2>&1
+powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; $age = ((Get-Date) - (Get-Item -LiteralPath $env:VENICE_ENDPOINT_CONTROL_MARKER -Force).LastWriteTime).TotalMinutes; if ($age -ge 0 -and $age -lt 10) { exit 0 } else { exit 1 }" <nul >nul 2>&1
 if not errorlevel 1 exit /b 0
 :spawn_update
 call :check_venice
@@ -218,11 +218,12 @@ if not defined CLAUDE_PLUGIN_ROOT set "CLAUDE_PLUGIN_ROOT=%root%"
 start "" /b "%older%" update --version "%version%" <nul >nul 2>&1
 exit /b 0
 
-rem sweep_old removes the version folders other than the current one, once the current one has been in place for 24
+rem sweep_old removes the version folders other than the current one, once the current program has been in place for 24
 rem hours and they have been unchanged as long: a session still on an older plugin version may use its program for a
-rem while after an update. forfiles compares whole days, so "2 days" here is at least 24 hours.
+rem while after an update. The current one's age is its program file's: a running program touches its folder hourly.
+rem forfiles compares whole days, so "2 days" here is at least 24 hours.
 :sweep_old
-forfiles /p "%bindir%" /m "%version%" /d -2 >nul 2>&1 || exit /b 0
+forfiles /p "%vdir%" /m "venice-endpoint-control.exe" /d -2 >nul 2>&1 || exit /b 0
 forfiles /p "%bindir%" /d -2 /c "cmd /c if @isdir==TRUE if not @file==0x22%version%0x22 rd /s /q @path" >nul 2>&1
 exit /b 0
 
