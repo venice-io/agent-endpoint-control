@@ -111,6 +111,7 @@ If a proxy inspects TLS, its root certificate must be in the system certificate 
 Everything goes to your Venice address over HTTPS, with the user's Venice token. Event uploads are batched and gzip-compressed.
 
 - **The device**, with every upload: a random device ID the plugin creates, the host name, the operating system and CPU type, and the plugin version.
+- **The app the plugin runs in** (for example Claude Code or Claude Desktop), with every event and session start.
 - **Each session start**: the Claude Code session ID, how the session started (new, resumed), the working folder and the start time.
 - **Each tool call** Claude makes (a call the Venice gateway records itself, an allowed `find_tools` or `call_tool`, is not sent again): the time, the Claude Code session and Venice session IDs, the agent or subagent, the tool name, the working folder, and what the plugin read from the call:
   - for a command (Bash): the programs it runs, each program's arguments as typed, the hosts and URL paths (without the query) it calls and the HTTP method, whether it could be read at all. A URL typed in a command is part of its arguments, query string included. Credentials in known formats, such as authorization headers, password and token flags, and secret-named environment variables, are masked as `***` in commands, arguments and URL paths before anything is stored or sent. Masking covers known credential formats only;
@@ -118,7 +119,7 @@ Everything goes to your Venice address over HTTPS, with the user's Venice token.
   - for a file tool: the file paths, whether it writes, and whether the path is outside the project folder;
   - for an MCP tool: the server and tool name.
 
-  Then the decision (allowed, asked or denied, and the rule that decided) and the rules version.
+  Then the decision (allowed, asked or denied, and the rule that decided), how long the plugin took to make it, and the rules version.
 - **Each tool result**: whether it succeeded and how long it took. Never the tool's output or error text, and never file contents; the one thing read from an output is the Venice session ID in a Venice gateway reply.
 - **Each prompt the user submits**: only its SHA-256 hash. The prompt text is not sent.
 - **Errors** in the plugin itself (for example a changed rules file, or the user being signed out), as a short reason code.
