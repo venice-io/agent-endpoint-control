@@ -30,9 +30,10 @@
 #   installed the hooks go on as with no program, except that SessionStart says the update is under way and starts no
 #   sign-in, and doctor says the version is not installed yet, with the failed install's line when there is one.
 # - The program for VERSION missing: no program for it, evidence that this device used one (used_before: an installed
-#   rules version, or a sign-in Venice has not refused), and no update under way (another version's program is there and
-#   <data>/program-installed, the versions that passed their check here, does not name VERSION; when that file was itself
-#   deleted it is an update only without <data>/rules-installed: program_gone). It was deleted, or another session's clean-up removed it: nothing here tells which. PreToolUse is
+#   rules version, or a sign-in Venice has not refused beside a sign that the program ran here), and no update under way
+#   (another version's program is there and <data>/program-installed, the versions that passed their check here, does not
+#   name VERSION; when that file was itself deleted it is an update only without <data>/rules-installed: program_gone).
+#   It was deleted, or another session's clean-up removed it: nothing here tells which. PreToolUse is
 #   denied and the program reinstalled in the background as above, with a marker of its own,
 #   <data>/bin/.missing-<VERSION>, which the program reports as program_missing. The deny gives the login command to run
 #   in a terminal. Deleting the marker changes nothing: the evidence finds the program missing again. A plugin that is
@@ -112,6 +113,13 @@ esac
 
 bindir=
 [ -n "$data" ] && bindir=$data/bin
+
+# signin_dir is where the sign-in is (program/datadir): the folder every coding agent shares once it holds one, else the
+# data folder, where a plugin from before the shared folder kept it.
+signin_dir=$data
+user_home=${HOME:-}
+[ -n "$exe" ] && user_home=${USERPROFILE:-} # the home folder the program uses on Windows; Git Bash's HOME can be another
+[ -n "$user_home" ] && [ -f "$user_home/.venice/endpoint-control/token.json" ] && signin_dir=$user_home/.venice/endpoint-control
 
 # use_version sets version to $1 and the paths that go with it: vdir, prog, tamper_marker and gone_marker, all empty with
 # no data folder or no version.
@@ -558,17 +566,21 @@ record_installed() {
   rm -f "$record" 2>/dev/null
 }
 
-# signed_in succeeds when the data folder holds a sign-in Venice has not refused.
+# signed_in succeeds when there is a sign-in (signin_dir) Venice has not refused.
 signed_in() {
-  [ -f "$data/token.json" ] && [ ! -e "$data/signed-out" ]
+  [ -f "$signin_dir/token.json" ] && [ ! -e "$signin_dir/signed-out" ]
 }
 
-# used_before succeeds when this device used the program: rules were installed (highest_version, or the program's own
-# record, rules-installed), or the user is signed in, which happens only after the program was installed.
-# program-installed alone is no such evidence: a first sign-in that stopped after the install leaves it too.
+# used_before succeeds when the program was used with this data folder: rules were installed (highest_version, or the
+# program's own record, rules-installed), or the user is signed in and either the program ran here (program-installed) or
+# the sign-in is in the data folder itself, which only a sign-in here wrote. The shared sign-in alone says nothing: it may
+# have been made with another data folder. program-installed alone is no such evidence either: a first sign-in that
+# stopped after the install leaves it too.
 used_before() {
   [ -n "$data" ] || return 1
-  [ -f "$data/highest_version" ] || [ -f "$data/rules-installed" ] || signed_in
+  [ -f "$data/highest_version" ] || [ -f "$data/rules-installed" ] && return 0
+  signed_in || return 1
+  [ -f "$data/program-installed" ] || [ -f "$data/token.json" ]
 }
 
 # program_gone succeeds when the program for VERSION, which is not there, should be: this device used it (used_before)

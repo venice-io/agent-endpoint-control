@@ -8,7 +8,7 @@ This guide is for the administrator who rolls out the `venice-endpoint-control` 
   - US: `https://agentic.us.venice.io/identity-gateway/<tenant-id>`
   - EU: `https://agentic.eu.venice.io/identity-gateway/<tenant-id>`
 - Claude Code v2.1.295 or later on each laptop, on macOS or Linux. Windows is not supported. On Windows laptops your rules are not applied.
-- On Linux, a desktop session with a Secret Service keyring (for example GNOME Keyring or KWallet), and a browser on the same machine. The plugin keeps the user's long-lived Venice sign-in (the refresh token) only in the system keyring, never in a plain file, so it cannot sign in under WSL, over SSH, in a dev container or in Codespaces: `/venice-endpoint-control:login` stops at once with "Linux needs a Secret Service keyring (for example GNOME Keyring or KWallet) to store your Venice sign-in". On macOS the sign-in is kept in the login keychain. The short-lived access token is cached in the plugin's data folder, readable only by the user.
+- On Linux, a desktop session with a Secret Service keyring (for example GNOME Keyring or KWallet), and a browser on the same machine. The plugin keeps the user's long-lived Venice sign-in (the refresh token) only in the system keyring, never in a plain file, so it cannot sign in under WSL, over SSH, in a dev container or in Codespaces: `/venice-endpoint-control:login` stops at once with "Linux needs a Secret Service keyring (for example GNOME Keyring or KWallet) to store your Venice sign-in". On macOS the sign-in is kept in the login keychain. The short-lived access token is cached in `~/.venice/endpoint-control` (after an update from an earlier version, also in the plugin's data folder), readable only by the user.
 
 ## 2. Install for the whole organization
 
