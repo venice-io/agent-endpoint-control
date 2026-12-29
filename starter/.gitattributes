@@ -1,0 +1,4 @@
+# The Windows starter must have CRLF line endings (cmd.exe misreads labels in LF-only files), and the POSIX starter
+# LF ones (a CR after #!/bin/sh breaks it), whatever core.autocrlf says on checkout.
+venice-endpoint-control.cmd text eol=crlf
+venice-endpoint-control text eol=lf
