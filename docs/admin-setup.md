@@ -46,7 +46,8 @@ In the EU, use `https://agentic.eu.venice.io/identity-gateway/<tenant-id>` for b
 - `enabledPlugins` turns the plugin on for every user.
 - `pluginConfigs` sets the plugin's options. List both: `venice_url` has no default, and Claude Code does not apply a plugin's default values to a plugin installed through managed settings anyway. `venice_url` must be the whole gateway URL with the tenant ID; a plugin set to the address alone (`https://agentic.us.venice.io`) says at each Claude Code start that it is not configured. `debug_log` turns on a local log, on the laptop only, of why each tool call was allowed or blocked (`/venice-endpoint-control:debug-log` shows it); leave it `false` unless Venice support asks.
 - `allowManagedMcpServersOnly` and `allowedMcpServers` let users connect only the MCP servers in the list. The list names only your own tenant's Venice MCP connector. They block no other tool. Add the other MCP servers your organization approves to `allowedMcpServers`.
-- Venice's **Never bypass Venice Gateway** setting (on by default) makes the plugin deny any MCP server tool that is not behind the Venice Gateway. It does not block commands or web requests: your endpoint rules decide those. With no rules, every command and web request runs and only `mcp__*` tools are checked, so an MCP server reached through the shell (`npx`, `claude mcp`, `curl`) needs a deny rule. File reads and writes are recorded, not blocked.
+- Venice's **Never bypass Venice Gateway** setting (on by default) makes the plugin deny any MCP server tool that is not behind the Venice Gateway. It does not block commands or web requests: your endpoint rules decide those. With no rules, every command and web request runs and only `mcp__*` tools are checked, so an MCP server reached through the shell (`npx`, `claude mcp`, `curl`) needs a deny rule. No rule blocks a file read or write; they are recorded. While its program runs, the plugin also denies a call that clearly changes its own files. It does not see a change made by a script or by another program.
+- When an admin suspends a session or a user in Venice, the plugin denies all their tool calls until the admin resumes them. Only the plugin's own login, doctor and report commands still run. The user must be signed in, with the program installed, and the laptop must be able to reach Venice: while it cannot, your rules decide as usual.
 
 The plugin sends the user's Venice token only to the Venice address and tenant the user signed in at. If `venice_url` changes after the sign-in (an edited setting, a project's settings file, a command run with other arguments), the plugin sends no token to the new address or tenant: the user counts as signed out there until they sign in again. A user can still change the options and sign in at another address on purpose, which is why the options belong in managed settings.
 
@@ -84,6 +85,8 @@ Until a user signs in, the plugin applies no rules on that laptop and shows a re
 ## 5. Updates
 
 Updates are downloaded in the background and apply at the following Claude Code start. Users do not sign in again.
+
+**After an update, tool calls run without your rules until the plugin has installed its new program.** The plugin downloads the program in the background when Claude Code starts, and shows a notice that it is updating. If the download fails, for example offline, calls stay unchecked until it works.
 
 To pin a version, pin the marketplace to the full commit SHA of the release you reviewed. Add `"ref"` with the 40-character SHA to the github source:
 
@@ -134,5 +137,6 @@ Agent Endpoint Control is a guardrail for what coding agents run on a laptop. Us
 - Windows is not supported. On Windows laptops your rules are not applied.
 - Claude Code running over SSH, in dev containers, Codespaces or WSL is not checked.
 - Until a user signs in, your rules are not applied on that laptop.
+- After an update, your rules are not applied until the new program is installed (section 5).
 - If the plugin cannot answer in time, the tool call goes ahead.
 - It does not protect itself from a user, or a process running as the user, that removes or disables the plugin.
