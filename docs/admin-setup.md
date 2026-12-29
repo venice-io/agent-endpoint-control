@@ -1,13 +1,14 @@
 # Set up Venice Agent Endpoint Control for your organization
 
-This guide is for the administrator who rolls out the `venice-endpoint-control` plugin to Claude Code users.
+This guide is for the administrator who rolls out Venice Agent Endpoint Control. Sections 1 to 7 set up the `venice-endpoint-control` plugin for Claude Code users. Cursor has no plugin: section 8 sets it up, and sections 1, 6 and 7 apply to it too. So do two settings of section 2: Never bypass Venice Gateway, and suspending a session or user.
 
 ## 1. What you need
 
 - Your Venice gateway URL: your region's Venice address followed by `/identity-gateway/` and your Venice tenant ID. It is the same URL you use for the Venice MCP connector. The plugin uses its address for the sign-in discovery, the program download, your rules and reporting, and its tenant ID to choose which tenant's rules apply and where reports go:
   - US: `https://agentic.us.venice.io/identity-gateway/<tenant-id>`
   - EU: `https://agentic.eu.venice.io/identity-gateway/<tenant-id>`
-- Claude Code v2.1.295 or later on each laptop, on macOS or Linux. Windows is not supported. On Windows laptops your rules are not applied.
+- For Claude Code: v2.1.295 or later on each laptop, on macOS or Linux. Windows is not supported. On Windows laptops your rules are not applied.
+- For Cursor: see section 8.
 - On Linux, a desktop session with a Secret Service keyring (for example GNOME Keyring or KWallet), and a browser on the same machine. The plugin keeps the user's long-lived Venice sign-in (the refresh token) only in the system keyring, never in a plain file, so it cannot sign in under WSL, over SSH, in a dev container or in Codespaces: `/venice-endpoint-control:login` stops at once with "Linux needs a Secret Service keyring (for example GNOME Keyring or KWallet) to store your Venice sign-in". On macOS the sign-in is kept in the login keychain. The short-lived access token is cached in `~/.venice/endpoint-control` (after an update from an earlier version, also in the plugin's data folder), readable only by the user.
 
 ## 2. Install for the whole organization
@@ -104,7 +105,7 @@ Laptops need HTTPS access to:
 - the Venice sign-in page that `/venice-endpoint-control:login` opens;
 - `storage.googleapis.com`, where the program is downloaded from through a short-lived link.
 
-The sign-in helper and the program reach these through a proxy only when `HTTPS_PROXY` (and `NO_PROXY`) is set in the environment Claude Code runs in. They do not read a PAC file.
+The sign-in helper and the program reach these through a proxy only when `HTTPS_PROXY` (and `NO_PROXY`) is set in the environment Claude Code or Cursor runs in, and, for Cursor, also in the terminal where the user runs `login`. They do not read a PAC file.
 
 If a proxy inspects TLS, its root certificate must be in the system certificate store.
 
@@ -113,11 +114,11 @@ If a proxy inspects TLS, its root certificate must be in the system certificate 
 
 Everything goes to your Venice address over HTTPS, with the user's Venice token. Event uploads are batched and gzip-compressed.
 
-- **The device**, with every upload: a random device ID the plugin creates, the host name, the operating system and CPU type, and the plugin version.
-- **The app the plugin runs in** (for example Claude Code or Claude Desktop), with every event and session start.
-- **Each session start**: the Claude Code session ID, how the session started (new, resumed), the working folder and the start time.
-- **Each tool call** Claude makes (a call the Venice gateway records itself, an allowed `find_tools` or `call_tool`, is not sent again): the time, the Claude Code session and Venice session IDs, the agent or subagent, the tool name, the working folder, and what the plugin read from the call:
-  - for a command (Bash): the programs it runs, each program's arguments as typed, the hosts and URL paths (without the query) it calls and the HTTP method, whether it could be read at all. A URL typed in a command is part of its arguments, query string included. Credentials in known formats, such as authorization headers, password and token flags, and secret-named environment variables, are masked as `***` in commands, arguments and URL paths before anything is stored or sent. Masking covers known credential formats only;
+- **The device**, with every upload: a random device ID the plugin creates, the host name, the operating system and CPU type, and the plugin version. Claude Code and Cursor on one laptop report the same device.
+- **The app the plugin runs in** (for example Claude Code, Claude Desktop or Cursor), with every event and session start.
+- **Each session start**: the Claude Code or Cursor session ID, how the session started (new, resumed), the working folder and the start time.
+- **Each tool call** the agent makes (a call the Venice gateway records itself, an allowed `find_tools` or `call_tool`, is not sent again): the time, the agent's session and Venice session IDs, the agent or subagent, the tool name, the working folder, and what the plugin read from the call:
+  - for a command: the programs it runs, each program's arguments as typed, the hosts and URL paths (without the query) it calls and the HTTP method, whether it could be read at all. A URL typed in a command is part of its arguments, query string included. Credentials in known formats, such as authorization headers, password and token flags, and secret-named environment variables, are masked as `***` in commands, arguments and URL paths before anything is stored or sent. Masking covers known credential formats only;
   - for a web request: the host, URL path (without the query) and method;
   - for a file tool: the file paths, whether it writes, and whether the path is outside the project folder;
   - for an MCP tool: the server and tool name.
@@ -129,14 +130,132 @@ Everything goes to your Venice address over HTTPS, with the user's Venice token.
 
 Commands, paths and hosts, together with the host name and working folder, can be personal data. Review them under your privacy policy before you roll out.
 
-## 8. Scope
+## 8. Cursor
+
+This section covers Cursor's desktop app and the `cursor-agent` command line, on macOS and Linux. Cursor was renamed Grok Build in November 2026. The new `grok` command line does not run these hooks, so it is not covered.
+
+You need Cursor Enterprise and a device-management tool. Cursor runs the Venice hooks from its managed `hooks.json`, a file only an administrator can change.
+
+### Set up each laptop
+
+1. **The Venice starter**, which the hooks run. Copy these from this repository, owned by root:
+   - `starter/venice-endpoint-control` into `<install>/bin/`;
+   - `plugins/claude-code/scripts/` into `<install>/scripts/`;
+   - `plugins/claude-code/bin/` into `<install>/bin/`.
+
+   `<install>` is `/Library/Application Support/Venice/AgentEndpointControl` on macOS and `/opt/venice/agent-endpoint-control` on Linux. Copy all of them from the same release. Users need read access, and the files must stay executable.
+
+2. **Cursor's managed `hooks.json`**, owned by root, at:
+   - macOS: `/Library/Application Support/Cursor/hooks.json`
+   - Linux: `/etc/cursor/hooks.json`
+
+   This is the file for macOS. On Linux, use `/opt/venice/agent-endpoint-control/bin/venice-endpoint-control` as the starter. Replace two values on every line:
+   - `<venice-address>`: `agentic.us.venice.io` (US) or `agentic.eu.venice.io` (EU);
+   - `<tenant-id>`: your Venice tenant ID.
+
+   If you leave one of them in, the hook fails and Cursor blocks the call.
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "'/Library/Application Support/Venice/AgentEndpointControl/bin/venice-endpoint-control' hook --agent cursor --venice-url https:\/\/<venice-address>/identity-gateway/<tenant-id> beforeShellExecution",
+        "failClosed": true,
+        "timeout": 10
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "'/Library/Application Support/Venice/AgentEndpointControl/bin/venice-endpoint-control' hook --agent cursor --venice-url https:\/\/<venice-address>/identity-gateway/<tenant-id> beforeMCPExecution",
+        "failClosed": true,
+        "timeout": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "'/Library/Application Support/Venice/AgentEndpointControl/bin/venice-endpoint-control' hook --agent cursor --venice-url https:\/\/<venice-address>/identity-gateway/<tenant-id> preToolUse",
+        "matcher": "^(?!(Shell|MCP:.*)$)|^MCP:(find_tools|call_tool)$",
+        "failClosed": true,
+        "timeout": 10
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "'/Library/Application Support/Venice/AgentEndpointControl/bin/venice-endpoint-control' hook --agent cursor --venice-url https:\/\/<venice-address>/identity-gateway/<tenant-id> postToolUse"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "'/Library/Application Support/Venice/AgentEndpointControl/bin/venice-endpoint-control' hook --agent cursor --venice-url https:\/\/<venice-address>/identity-gateway/<tenant-id> postToolUseFailure"
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "'/Library/Application Support/Venice/AgentEndpointControl/bin/venice-endpoint-control' hook --agent cursor --venice-url https:\/\/<venice-address>/identity-gateway/<tenant-id> beforeSubmitPrompt"
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "'/Library/Application Support/Venice/AgentEndpointControl/bin/venice-endpoint-control' hook --agent cursor --venice-url https:\/\/<venice-address>/identity-gateway/<tenant-id> sessionStart"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "'/Library/Application Support/Venice/AgentEndpointControl/bin/venice-endpoint-control' hook --agent cursor --venice-url https:\/\/<venice-address>/identity-gateway/<tenant-id> sessionEnd"
+      }
+    ]
+  }
+}
+```
+
+   Keep `failClosed` on the first three events: without it, Cursor runs the call when the hook fails. Keep the event name last on each line. Write the address with `https:\/\/`, as shown: `cursor-agent` reads `//` as the start of a comment, and then it ignores the whole file and checks nothing. Keep the `preToolUse` matcher as it is: it also sends tools that Cursor adds later to your rules.
+
+3. **The Venice gateway**, in the user's `~/.cursor/mcp.json`. Name the server `venice`: the hooks add the Venice session ID only to calls of a server with that name. No other server may have this name, for example in a project's `.cursor/mcp.json`: your rules treat it as any other server, but its first call in a chat gets the Venice session ID. Replace the same two values here.
+
+```json
+{ "mcpServers": { "venice": { "url": "https://<venice-address>/identity-gateway/<tenant-id>" } } }
+```
+
+4. **Block until hooks are ready.** Turn on this setting in the Cursor dashboard. Without it, the desktop app may send the first message before the hooks are loaded.
+
+Do not put Venice hooks in `~/.claude/settings.json` or a project's `.claude/settings.json`. Cursor can also run the Claude Code hooks it finds there, and the same call is then recorded twice.
+
+### Sign in
+
+The user starts a new Cursor chat once, then signs in to Venice from a terminal. On macOS:
+
+```
+"/Library/Application Support/Venice/AgentEndpointControl/bin/venice-endpoint-control" login --agent cursor
+```
+
+On Linux, use that system's starter path. Every user runs this once, also one who is already signed in for Claude Code: it installs the program that Cursor's hooks run. **Until then, Cursor's calls are allowed and your rules are not applied.** After the sign-in, the same command with `doctor` instead of `login` checks the setup, the managed `hooks.json` included.
+
+### Update
+
+Copy the starter files of the new release to each laptop. The program then updates in the background. **Until it is installed, a signed-in user's tool calls in Cursor are blocked** with "Venice is updating, so this call was blocked. Try again in a moment." If the download fails, for example offline, calls stay blocked until it works. If the user is signed out of Venice, the update cannot download, and calls are allowed and not checked until they sign in again.
+
+### What is different in Cursor
+
+- **Blocked when the hook fails.** If the starter is missing, or the hook crashes or takes longer than 10 seconds, the call is blocked. In Claude Code it goes ahead.
+- **Before the first `login --agent cursor`**, calls are allowed and your rules are not applied. A Claude Code sign-in does not change that.
+- **Other MCP servers are blocked by default**, as in Claude Code: Venice's **Never bypass Venice Gateway** setting is on by default, and it denies every MCP tool that is not behind the Venice Gateway.
+- **No ask.** A rule that asks in Claude Code denies the call in Cursor, with "This action needs approval under your organization's Venice rules."
+- **Typing into a running command.** Cursor does not tell the hooks what the agent types into a running shell. If you have any rule that denies or asks for a command, that typing is denied. With no such rule, it is allowed and recorded without its text.
+- **No reason for a command.** Cursor does not tell the hooks why the agent runs a command, or whether the user asked for it, so Venice shows neither for Cursor.
+- **Not covered:** the `grok` command line, Cursor's cloud agents and Tab completions.
+- **`cursor-agent` can become `grok`.** Cursor shows users a tip to run `cursor-agent update`, which switches them to the `grok` command line, where your rules are not applied. Tell users not to follow it.
+
+
+## 9. Scope
 
 Agent Endpoint Control is a guardrail for what coding agents run on a laptop. Use it alongside your endpoint security, not instead of it.
 
-- It applies to Claude Code.
+- It applies to Claude Code, and to Cursor once you set it up as in section 8.
 - Windows is not supported. On Windows laptops your rules are not applied.
-- Claude Code running over SSH, in dev containers, Codespaces or WSL is not checked.
+- Claude Code or Cursor running over SSH, in dev containers, Codespaces or WSL is not checked.
 - Until a user signs in, your rules are not applied on that laptop.
-- After an update, your rules are not applied until the new program is installed (section 5).
-- If the plugin cannot answer in time, the tool call goes ahead.
-- It does not protect itself from a user, or a process running as the user, that removes or disables the plugin.
+- In Claude Code, after an update, your rules are not applied until the new program is installed (section 5). In Cursor, a signed-in user's calls are blocked until then.
+- In Claude Code, if the plugin cannot answer in time, the tool call goes ahead. In Cursor, the call is blocked.
+- It does not protect itself from a user, or a process running as the user, that removes or disables the plugin or the hooks.

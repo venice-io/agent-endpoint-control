@@ -1,0 +1,117 @@
+#!/bin/sh
+# Starter for Venice Agent Endpoint Control in Cursor: the command an administrator's managed hooks.json calls, since
+# Cursor's enterprise hooks install no hook programs. A device-management tool places it, root-owned, at a fixed path,
+# with the Claude Code plugin's scripts/ and bin/ folders beside it (public repo: plugins/claude-code/scripts and bin):
+#
+#   <install>/bin/venice-endpoint-control                            this file
+#   <install>/bin/venice-endpoint-control.cmd                        its Windows twin, which runs this file under Git Bash
+#   <install>/scripts/                                               the plugin's launcher, VERSION, checksums.txt,
+#                                                                    SIGNED_OUT and RULES_UNAVAILABLE
+#   <install>/bin/<os>-<arch>/venice-endpoint-control-signin[.exe]   the plugin's sign-in helpers
+#
+# <install> is /Library/Application Support/Venice/AgentEndpointControl on macOS, /opt/venice/agent-endpoint-control on
+# Linux and C:\Program Files\Venice\AgentEndpointControl on Windows.
+#
+# It runs the plugin's launcher (scripts/venice-endpoint-control), which checks the sign-in helper and the program
+# against checksums.txt and downloads nothing itself, with:
+# - the shared Venice folder, <home>/.venice/endpoint-control, as the data folder: the program is downloaded to its bin/,
+#   and the sign-in is the one Claude Code shares;
+# - no Claude Code plugin settings: a Cursor started from a Claude Code terminal inherits them.
+#
+# Every line names the agent with --agent cursor; one that does not is refused.
+#
+# The Venice URL comes from --venice-url on the managed hook line. The starter remembers the last one a hook passed
+# that looks like a Venice gateway URL (<shared>/cursor/venice-url), and adds it to login and doctor when they come
+# without one: the user does not know it. login with no URL at all says to start a new chat first.
+#
+# With no launcher beside it, or no home folder, a permission hook is denied with the reason, any other hook is answered
+# with {}, and any other command says what is wrong and exits 1.
+#
+# The starter reads no secret and puts none on a command line.
+
+cmd=${1:-}
+
+# The agent and the Venice URL the line names, and its last word: a hook line's event.
+agent=
+venice=
+event=
+prev=
+for a in "$@"; do
+  case "$prev" in
+    --agent) agent=$a ;;
+    --venice-url) venice=$a ;;
+  esac
+  case "$a" in --venice-url=*) venice=${a#*=} ;; esac
+  prev=$a
+  event=$a
+done
+
+# give_up ends a line that cannot run, for the reason $1. An event it does not know may be one Cursor waits on: denied.
+give_up() {
+  if [ "$cmd" = hook ]; then
+    case "$event" in
+      sessionStart | sessionEnd | postToolUse | postToolUseFailure | beforeSubmitPrompt) printf '{}\n' ;;
+      *) printf '{"permission":"deny","user_message":"⛔ Venice Agent Endpoint Control: %s","agent_message":"⛔ Venice Agent Endpoint Control: %s"}\n' "$1" "$1" ;;
+    esac
+    exit 0
+  fi
+  echo "venice-endpoint-control: $1" >&2
+  exit 1
+}
+
+[ "$agent" = cursor ] || give_up "the command does not say --agent cursor."
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || give_up "cannot read the starter's folder."
+launcher=$here/../scripts/venice-endpoint-control
+[ -f "$launcher" ] || give_up "the Venice Agent Endpoint Control files beside the starter are missing; ask your administrator to reinstall it."
+user_home=${HOME:-}
+[ "${OS:-}" = Windows_NT ] && user_home=${USERPROFILE:-} # as the launcher and the program: Git Bash's HOME can be another
+[ -n "$user_home" ] || give_up "your home folder is unknown (HOME, or USERPROFILE on Windows, is not set)."
+shared=$user_home/.venice/endpoint-control
+
+# make_folder makes the folder $1 under the shared one for this user only, as the program does (datadir's dirMode): it
+# holds the sign-in, and the program does not change the mode of a folder that is already there.
+make_folder() (
+  umask 077
+  mkdir -p "$1" 2>/dev/null
+)
+
+# looks_valid succeeds for a value shaped like a Venice gateway URL: no white space, https (or http on localhost) and an
+# /identity-gateway/<tenant> path. The launcher and the program check the whole value.
+looks_valid() {
+  case "$1" in
+    *[[:space:]]* | *[[:cntrl:]]*) return 1 ;;
+    [Hh][Tt][Tt][Pp][Ss]://*/identity-gateway/?*) return 0 ;;
+    [Hh][Tt][Tt][Pp]://localhost/identity-gateway/?* | [Hh][Tt][Tt][Pp]://localhost:*/identity-gateway/?*) return 0 ;;
+    [Hh][Tt][Tt][Pp]://127.0.0.1/identity-gateway/?* | [Hh][Tt][Tt][Pp]://127.0.0.1:*/identity-gateway/?*) return 0 ;;
+  esac
+  return 1
+}
+
+url_file=$shared/cursor/venice-url
+remembered=
+[ -f "$url_file" ] && { IFS= read -r remembered || :; } < "$url_file" 2>/dev/null
+
+if [ -n "$venice" ]; then
+  if [ "$cmd" = hook ] && [ "$venice" != "$remembered" ] && looks_valid "$venice"; then
+    tmp=$url_file.$$
+    { make_folder "$shared/cursor" && printf '%s\n' "$venice" > "$tmp" && mv -f "$tmp" "$url_file"; } 2>/dev/null
+    rm -f "$tmp" 2>/dev/null
+  fi
+else
+  case "$cmd" in
+    login | doctor)
+      if looks_valid "$remembered"; then
+        set -- "$@" --venice-url "$remembered"
+      elif [ "$cmd" = login ]; then
+        echo "venice-endpoint-control: no Venice URL yet. Start a new Cursor chat (your administrator's hooks pass it), then sign in again. If this stays, contact your administrator: the hooks pass no valid URL, or $url_file cannot be written." >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
+
+unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_OPTION_VENICE_URL CLAUDE_PLUGIN_OPTION_DEBUG_LOG \
+  CLAUDE_CODE_MCP_SERVER_URL CLAUDE_CODE_ENTRYPOINT
+make_folder "$shared"
+export CLAUDE_PLUGIN_DATA="$shared"
+exec "$launcher" "$@"
