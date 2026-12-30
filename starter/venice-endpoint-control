@@ -24,6 +24,20 @@
 # that looks like a Venice gateway URL (<shared>/cursor/venice-url), and adds it to login and doctor when they come
 # without one: the user does not know it. login with no URL at all says to start a new chat first.
 #
+# As Cursor's plugin (.cursor-plugin/plugin.json in <install>) it works without an administrator's hook line:
+# - The hook lines name no URL. It adds the saved one (<shared>/cursor/plugin-venice-url), which the first login --venice-url
+#   that succeeds saves, or a venice-url file in the plugin's folder, for a customer's own copy of the plugin. A login with
+#   another URL is refused, and a URL a managed hook line passed is not used: any program can run such a line. With no URL,
+#   calls are allowed and Cursor's session start says it is not configured; where the shared folder has the program of
+#   another version, such as an administrator's install left, calls are denied until login has the URL (deny_update).
+# - With no URL beside an administrator's managed Venice hooks, it leaves every call to those (managed_hooks): they have the
+#   URL, and a hook without one could only allow a call, or deny it for no reason. Cursor blocks a call any hook denies.
+# - Cursor keeps a plugin in a folder whose path changes with its version, so it keeps a copy of itself, scripts/ and this
+#   platform's sign-in helper in <shared>/cursor/plugin, and messages name the copy (VENICE_STARTER). The hooks run the
+#   plugin's own files, not the copy.
+# - Each prompt touches <shared>/cursor/plugin-seen, which doctor reads: with Cursor's third-party plugins off, no hook of
+#   the plugin runs.
+#
 # With no launcher beside it, or no home folder, a permission hook is denied with the reason, any other hook is answered
 # with {}, and any other command says what is wrong and exits 1.
 #
@@ -75,43 +89,174 @@ make_folder() (
   mkdir -p "$1" 2>/dev/null
 )
 
-# looks_valid succeeds for a value shaped like a Venice gateway URL: no white space, https (or http on localhost) and an
-# /identity-gateway/<tenant> path. The launcher and the program check the whole value.
+# looks_valid succeeds for a Venice gateway URL, with the launcher's checks (gateway_configured): one that passes here and
+# fails there would be saved, and then every login would say the device already uses it.
 looks_valid() {
-  case "$1" in
-    *[[:space:]]* | *[[:cntrl:]]*) return 1 ;;
-    [Hh][Tt][Tt][Pp][Ss]://*/identity-gateway/?*) return 0 ;;
-    [Hh][Tt][Tt][Pp]://localhost/identity-gateway/?* | [Hh][Tt][Tt][Pp]://localhost:*/identity-gateway/?*) return 0 ;;
-    [Hh][Tt][Tt][Pp]://127.0.0.1/identity-gateway/?* | [Hh][Tt][Tt][Pp]://127.0.0.1:*/identity-gateway/?*) return 0 ;;
+  case "$1" in *[[:space:]]* | *[[:cntrl:]]* | *'?'* | *'#'* | *..* | *@*) return 1 ;; esac
+  rest=${1#*://}
+  [ "$rest" != "$1" ] || return 1
+  host=${rest%%/*}
+  tenant=${rest#"$host"/identity-gateway/}
+  [ "$tenant" != "$rest" ] && [ ${#tenant} -le 128 ] || return 1
+  case "$tenant" in '' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "${1%%://*}" in
+    [Hh][Tt][Tt][Pp][Ss]) case "$host" in '' | :* | \[]*) return 1 ;; esac ;;
+    [Hh][Tt][Tt][Pp]) case "$host" in localhost | localhost:* | 127.0.0.1 | 127.0.0.1:*) ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
   esac
-  return 1
 }
 
-url_file=$shared/cursor/venice-url
-remembered=
-[ -f "$url_file" ] && { IFS= read -r remembered || :; } < "$url_file" 2>/dev/null
+# first_line prints the first line of the file $1 without a Windows line end, nothing when it cannot be read.
+first_line() {
+  line=
+  [ -f "$1" ] && { IFS= read -r line || :; } < "$1" 2>/dev/null
+  printf '%s' "${line%"$(printf '\r')"}"
+}
 
-if [ -n "$venice" ]; then
-  if [ "$cmd" = hook ] && [ "$venice" != "$remembered" ] && looks_valid "$venice"; then
-    tmp=$url_file.$$
-    { make_folder "$shared/cursor" && printf '%s\n' "$venice" > "$tmp" && mv -f "$tmp" "$url_file"; } 2>/dev/null
-    rm -f "$tmp" 2>/dev/null
-  fi
-else
-  case "$cmd" in
-    login | doctor)
-      if looks_valid "$remembered"; then
-        set -- "$@" --venice-url "$remembered"
-      elif [ "$cmd" = login ]; then
-        echo "venice-endpoint-control: no Venice URL yet. Start a new Cursor chat (your administrator's hooks pass it), then sign in again. If this stays, contact your administrator: the hooks pass no valid URL, or $url_file cannot be written." >&2
-        exit 1
-      fi
-      ;;
+# save_line writes the line $1 to the file $2 in the shared Cursor folder, in one step.
+save_line() {
+  tmp=$2.$$
+  { make_folder "$shared/cursor" && printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$2"; } 2>/dev/null
+  saved=$?
+  rm -f "$tmp" 2>/dev/null
+  return "$saved"
+}
+
+copy=$shared/cursor/plugin
+copy_mark=made-by-the-cursor-plugin # a file in the copy, so that it knows what it is
+plugin=                             # Cursor's plugin, or its copy
+if [ -f "$here/../.cursor-plugin/plugin.json" ]; then
+  plugin=$here/..
+elif [ -f "$here/../$copy_mark" ]; then
+  plugin=copy
+fi
+
+# newer succeeds when the version $1 is not older than $2: only the three numbers count.
+newer() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    split(a, x, /[.+-]/); split(b, y, /[.+-]/)
+    for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0)
+    exit 0
+  }'
+}
+
+# platform_folder prints this system's folder in bin/, as the launcher names it.
+platform_folder() {
+  case "$(uname -s)" in
+    Darwin) os=darwin ;;
+    Linux) os=linux ;;
+    *) os=windows ;;
   esac
+  case "$(uname -m)" in
+    arm64 | aarch64) arch=arm64 ;;
+    *) arch=amd64 ;;
+  esac
+  printf '%s-%s' "$os" "$arch"
+}
+
+# refresh_copy copies the plugin's files that differ to the copy: the checksums right after the helper they are for, and
+# VERSION last, so that a copy cut short is made again. Each file is replaced in one step: a login may be reading it.
+refresh_copy() (
+  umask 077
+  cd "$plugin" 2>/dev/null || exit 1
+  mkdir -p "$copy" && : > "$copy/$copy_mark" || exit 1
+  copy_file() {
+    [ -f "$1" ] || return 0
+    cmp -s "$1" "$copy/$1" && [ -x "$copy/$1" ] ||
+      { mkdir -p "$copy/${1%/*}" && cp "$1" "$copy/$1.$$" && chmod 0700 "$copy/$1.$$" && mv -f "$copy/$1.$$" "$copy/$1"; }
+  }
+  for f in bin/venice-endpoint-control scripts/* "bin/$(platform_folder)"/*; do
+    case "$f" in scripts/checksums.txt | scripts/VERSION) continue ;; esac
+    copy_file "$f" || exit 1
+  done
+  copy_file scripts/checksums.txt && copy_file scripts/VERSION
+) 2>/dev/null
+
+# managed_hooks succeeds when Cursor's managed hooks file, which only an administrator can write, runs Venice's hooks too.
+managed_hooks() {
+  managed=/etc/cursor/hooks.json
+  [ "$(uname -s)" != Darwin ] || managed='/Library/Application Support/Cursor/hooks.json'
+  grep -q venice-endpoint-control "$managed" 2>/dev/null
+}
+
+if [ -n "$plugin" ]; then
+  url_file=$shared/cursor/plugin-venice-url
+  known=$(first_line "$url_file")
+  looks_valid "$known" || known=
+  own=
+  VENICE_STARTER=$here/venice-endpoint-control
+  if [ "$plugin" != copy ]; then
+    own=$(first_line "$plugin/venice-url")
+    if looks_valid "$own"; then
+      [ "$own" = "$known" ] || save_line "$own" "$url_file"
+      known=$own
+    fi
+    version=$(first_line "$plugin/scripts/VERSION")
+    copied=$(first_line "$copy/scripts/VERSION")
+    if [ "$version" != "$copied" ]; then
+      newer "$version" "$copied" && refresh_copy
+    elif [ "$event" = beforeSubmitPrompt ] || [ "$cmd" != hook ]; then
+      refresh_copy
+    fi
+    [ "$event" != beforeSubmitPrompt ] || { make_folder "$shared/cursor" && touch "$shared/cursor/plugin-seen" 2>/dev/null; }
+    [ -x "$copy/bin/venice-endpoint-control" ] && [ -f "$copy/scripts/VERSION" ] && VENICE_STARTER=$copy/bin/venice-endpoint-control
+  fi
+  if [ "$cmd" = hook ] && [ -z "$venice$known" ] && managed_hooks; then
+    case "$event" in
+      beforeShellExecution | beforeMCPExecution | preToolUse) printf '{"permission":"allow"}\n' ;;
+      *) printf '{}\n' ;;
+    esac
+    exit 0
+  fi
+  save_url=
+  if [ -z "$venice" ]; then
+    if [ -n "$known" ]; then
+      shift
+      set -- "$cmd" --venice-url "$known" "$@"
+    elif [ "$cmd" = login ]; then
+      give_up "no Venice URL yet. Ask your administrator for it, then run '$VENICE_STARTER' login --agent cursor --venice-url '<your Venice URL>'"
+    elif [ -n "$own" ]; then # not a Venice URL, which the session start and doctor then say
+      shift
+      set -- "$cmd" --venice-url "$own" "$@"
+    fi
+  elif [ "$cmd" = login ]; then
+    looks_valid "$venice" || give_up "this is not a Venice URL. It looks like https://<address>/identity-gateway/<tenant-id>."
+    if [ -z "$known" ]; then
+      save_url=$venice
+    elif [ "$venice" != "$known" ]; then
+      give_up "this device already uses the Venice URL $known. To use another one, delete $url_file first. If it comes back, your copy of the plugin sets it (its venice-url file): ask your administrator."
+    fi
+  fi
+  # On Windows this path is Git Bash's, which the program cannot match: its messages name the administrator's install.
+  if [ "${OS:-}" = Windows_NT ]; then unset VENICE_STARTER; else export VENICE_STARTER; fi
+else
+  unset VENICE_STARTER # one inherited from the plugin's
+  url_file=$shared/cursor/venice-url
+  remembered=$(first_line "$url_file")
+
+  if [ -n "$venice" ]; then
+    if [ "$cmd" = hook ] && [ "$venice" != "$remembered" ] && looks_valid "$venice"; then
+      save_line "$venice" "$url_file"
+    fi
+  else
+    case "$cmd" in
+      login | doctor)
+        if looks_valid "$remembered"; then
+          set -- "$@" --venice-url "$remembered"
+        elif [ "$cmd" = login ]; then
+          echo "venice-endpoint-control: no Venice URL yet. Start a new Cursor chat (your administrator's hooks pass it), then sign in again. If this stays, contact your administrator: the hooks pass no valid URL, or $url_file cannot be written." >&2
+          exit 1
+        fi
+        ;;
+    esac
+  fi
 fi
 
 unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_OPTION_VENICE_URL CLAUDE_PLUGIN_OPTION_DEBUG_LOG \
   CLAUDE_CODE_MCP_SERVER_URL CLAUDE_CODE_ENTRYPOINT
 make_folder "$shared"
 export CLAUDE_PLUGIN_DATA="$shared"
-exec "$launcher" "$@"
+[ -n "${save_url:-}" ] || exec "$launcher" "$@"
+# The first login with a URL: it is kept only when the sign-in worked, so a mistyped one can be given again.
+"$launcher" "$@" || exit
+save_line "$save_url" "$url_file" || give_up "you are signed in, but the Venice URL could not be saved in $url_file."
