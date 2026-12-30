@@ -1,0 +1,6 @@
+{
+  "name": "venice-endpoint-control",
+  "version": "0.2.31",
+  "description": "Venice Agent Endpoint Control: checks each tool call against your organization's rules on this computer and reports session activity to Venice.",
+  "hooks": "./hooks/cursor.json"
+}

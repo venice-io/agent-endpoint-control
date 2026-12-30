@@ -1,0 +1,10 @@
+# The Windows starter and launcher must have CRLF line endings (cmd.exe misreads labels in LF-only files), and their POSIX
+# twins, with the files they read, LF ones (a CR after #!/bin/sh breaks them), whatever core.autocrlf says on checkout.
+bin/venice-endpoint-control.cmd text eol=crlf
+bin/venice-endpoint-control text eol=lf
+scripts/venice-endpoint-control.cmd text eol=crlf
+scripts/venice-endpoint-control text eol=lf
+scripts/checksums.txt text eol=lf
+scripts/VERSION text eol=lf
+scripts/SIGNED_OUT text eol=lf
+scripts/RULES_UNAVAILABLE text eol=lf

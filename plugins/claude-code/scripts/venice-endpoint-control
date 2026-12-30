@@ -58,8 +58,8 @@
 #   prints "Reported." and exits 0, since the PreToolUse hook already recorded it.
 # - Hook lines may put flags before the event (hook --agent cursor --venice-url <url> preToolUse); every argument goes
 #   to the program as given. A line with no --agent is Claude Code's.
-# - Under --agent cursor (Cursor's starter, installed by an administrator, which runs this launcher) a hook line names
-#   Cursor's event. Cursor's managed hooks set failClosed, so every hook is answered in Cursor's own JSON: the
+# - Under --agent cursor (Cursor's starter, from an administrator's install or Cursor's plugin, runs this launcher) a hook
+#   line names Cursor's event. Those hooks set failClosed, so every hook is answered in Cursor's own JSON: the
 #   three permission events with a deny or an allow, any other with {} or, at sessionStart, the notice as context. Calls
 #   are allowed until the first sign-in, as for Claude Code. Unlike there, they are denied while an update is under way
 #   (unless RULES_UNAVAILABLE says allow, or the user is not signed in and SIGNED_OUT does not say block): the user signs
@@ -147,13 +147,13 @@ helper_damaged='The Venice plugin files look damaged; reinstall the plugin.'
 reinstall='reinstall the venice-endpoint-control plugin'
 reinstall_plugin='Reinstall the venice-endpoint-control plugin.'
 tampered_stays="$reinstall, or run the plugin's login command from a terminal"
-# Cursor has no Venice plugin: the user runs the starter's login in a terminal. An administrator, not the user, installs
-# its files.
+# A Cursor user runs the starter's login in a terminal. An administrator installs the starter, or Cursor's plugin does,
+# which then says where it is (VENICE_STARTER).
 if [ "$agent" = cursor ]; then
   # On Windows that path is Git Bash's, which no other shell can run.
   cursor_shell='a terminal'
   [ "${OS:-}" = Windows_NT ] && cursor_shell='Git Bash'
-  cursor_starter="'$(CDPATH='' cd -- "$dir/.." && pwd)/bin/venice-endpoint-control'"
+  cursor_starter="'${VENICE_STARTER:-$(CDPATH='' cd -- "$dir/.." && pwd)/bin/venice-endpoint-control}'"
   cursor_login="run $cursor_starter login --agent cursor in $cursor_shell"
   hint="Venice: to sign in, $cursor_login"
   not_signed_in="Not signed in. To sign in, $cursor_login"
@@ -161,6 +161,11 @@ if [ "$agent" = cursor ]; then
   helper_damaged='The Venice files look damaged; ask your administrator to reinstall Venice Agent Endpoint Control.'
   reinstall='ask your administrator to reinstall Venice Agent Endpoint Control'
   reinstall_plugin='Ask your administrator to reinstall Venice Agent Endpoint Control.'
+  if [ -n "${VENICE_STARTER:-}" ]; then
+    helper_damaged='The Venice files look damaged; reinstall the Venice plugin in Cursor.'
+    reinstall='reinstall the Venice plugin in Cursor'
+    reinstall_plugin='Reinstall the Venice plugin in Cursor.'
+  fi
   tampered_stays=$reinstall
 fi
 opening='Venice: opening sign-in in your browser. If nothing opens, run /venice-endpoint-control:login'
@@ -168,6 +173,12 @@ allowed_until='Venice: tool calls are allowed until you sign in'
 # The not-configured notice is not_configured_head, what is wrong with venice_url, then not_configured_tail.
 not_configured_head='Venice Agent Endpoint Control is not configured on this device ('
 not_configured_tail="), so your organization's rules are not applied. Contact your administrator."
+no_url_tail='), so this call was blocked. Contact your administrator.' # deny_update's, with no usable URL
+if [ "$agent" = cursor ] && [ -n "${VENICE_STARTER:-}" ]; then
+  give_url="Ask your administrator for your Venice URL, then run $cursor_starter login --agent cursor --venice-url '<your Venice URL>' in $cursor_shell."
+  not_configured_tail="), so your organization's rules are not applied. $give_url"
+  no_url_tail="), so this call was blocked. $give_url"
+fi
 # The update notice is updating_head, VERSION, then updating_tail.
 updating_head='Venice: updating Agent Endpoint Control to '
 updating_tail=" in the background. Your organization's rules apply again once it is installed."
@@ -728,7 +739,7 @@ program_gone() {
 deny_update() {
   fail_closed || return 0
   if [ -n "$missing" ]; then
-    deny "$no_update_head$missing$no_update_tail"
+    deny "$no_update_head$missing$no_url_tail"
   elif no_sha256; then
     deny "${no_update_head}neither sha256sum nor shasum is installed$no_update_tail"
   elif signed_in && [ -n "$last_failed" ]; then

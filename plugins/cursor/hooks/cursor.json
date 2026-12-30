@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "\"${CURSOR_PLUGIN_ROOT}/bin/venice-endpoint-control\" hook --agent cursor beforeShellExecution",
+        "failClosed": true,
+        "timeout": 10
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "\"${CURSOR_PLUGIN_ROOT}/bin/venice-endpoint-control\" hook --agent cursor beforeMCPExecution",
+        "failClosed": true,
+        "timeout": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "\"${CURSOR_PLUGIN_ROOT}/bin/venice-endpoint-control\" hook --agent cursor preToolUse",
+        "matcher": "^(?!(Shell|MCP:.*)$)|^MCP:(find_tools|call_tool)$",
+        "failClosed": true,
+        "timeout": 10
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "\"${CURSOR_PLUGIN_ROOT}/bin/venice-endpoint-control\" hook --agent cursor postToolUse"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "\"${CURSOR_PLUGIN_ROOT}/bin/venice-endpoint-control\" hook --agent cursor postToolUseFailure"
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "\"${CURSOR_PLUGIN_ROOT}/bin/venice-endpoint-control\" hook --agent cursor beforeSubmitPrompt"
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "\"${CURSOR_PLUGIN_ROOT}/bin/venice-endpoint-control\" hook --agent cursor sessionStart"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "\"${CURSOR_PLUGIN_ROOT}/bin/venice-endpoint-control\" hook --agent cursor sessionEnd"
+      }
+    ]
+  }
+}

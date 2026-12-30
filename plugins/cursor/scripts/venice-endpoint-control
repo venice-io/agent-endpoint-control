@@ -1,0 +1,1025 @@
+#!/bin/sh
+# Launcher for the venice-endpoint-control program on macOS and Linux, and on Windows under Git Bash (Claude Code runs
+# shell-form hooks there); venice-endpoint-control.cmd is its twin for cmd.exe and PowerShell. It makes no network call.
+#
+# - login: runs the plugin's sign-in helper (bin/<os>-<arch>/venice-endpoint-control-signin) after checking it against
+#   checksums.txt (signin/<os>-<arch>). The helper signs in, downloads and checks the program, and stores the session.
+# - The program for VERSION (<data>/bin/<VERSION>/venice-endpoint-control) present: runs it once its SHA-256 matches
+#   its <VERSION>/<os>-<arch> line in checksums.txt. One whose SHA-256 differs is removed and not run, after the marker
+#   <data>/bin/.tampered-<VERSION> is written (by whichever hook or command saw it). While that marker is there and no
+#   program for VERSION runs, every PreToolUse is denied (unless scripts/RULES_UNAVAILABLE says allow), the checked
+#   sign-in helper reinstalls the program in the background as for an update (below), SessionStart and doctor say the
+#   program was removed, and the program, once it runs again, reports the removal to Venice (checksum_failed) and
+#   clears the marker. The launcher cannot let the agent's own login call through (only the program reads hook input),
+#   so the deny says to reinstall the plugin or run the login command from a terminal if the reinstall does not land.
+# - A program that cannot be checked is never run and never removed: with no line for it in checksums.txt (or no
+#   checksums.txt) the plugin files are damaged, so PreToolUse is denied (unless RULES_UNAVAILABLE says allow),
+#   SessionStart and doctor say to reinstall the plugin, and the marker <data>/bin/.missing-.VERSION (below) is left;
+#   with no sha256sum or shasum, or on a system with no build, hooks go on as with no program, and SessionStart and
+#   doctor name the missing tool.
+# - Only an older version present (the plugin was updated), and venice_url valid: the checked sign-in helper installs
+#   the program for VERSION (`install`, with the stored sign-in, no browser), at most once per 10 minutes
+#   (<data>/bin/.update-<VERSION>) except for doctor. doctor waits up to 10 s for it, the other non-hook commands but
+#   token up to 5 s; every hook (SessionStart included: its 10 s timeout leaves no room beside the program's own 9 s)
+#   and token (the MCP headers helper, which reads venice_url from CLAUDE_CODE_MCP_SERVER_URL as the program does)
+#   start it detached. An install still running is never killed. If the helper fails its checksum, that is written to
+#   <data>/bin/.update-<VERSION>.err and nothing is installed or run. A failed install leaves its error in the same file
+#   (the helper's own line, or, when the helper wrote none or did not exit with its own failure status, the status it
+#   exited with). The new program is checked like any other before it runs.
+# - The older program itself is never run, since checksums.txt lists only VERSION's programs: until VERSION's is
+#   installed the hooks go on as with no program, except that SessionStart says the update is under way and starts no
+#   sign-in, and doctor says the version is not installed yet, with the failed install's line when there is one.
+# - The program for VERSION missing: no program for it, evidence that this device used one (used_before: an installed
+#   rules version, or a sign-in Venice has not refused beside a sign that this agent's program ran here), and no update
+#   under way (another version's program is there and <data>/program-installed, the versions that passed their check here,
+#   does not name VERSION; when that file was itself deleted it is an update only without <data>/rules-installed:
+#   program_gone). It was deleted, or another session's clean-up removed it: nothing here tells which. PreToolUse is
+#   denied and the program reinstalled in the background as above, with a marker of its own,
+#   <data>/bin/.missing-<VERSION>, which the program reports as program_missing. The deny gives the login command to run
+#   in a terminal. Deleting the marker changes nothing: the evidence finds the program missing again. A plugin that is
+#   not configured applies no rules, so it is not denied.
+# - VERSION missing, not valid, or with no line in checksums.txt: the version checksums.txt lists for this system is
+#   used, whose program puts VERSION back. With none to run either and evidence as above, the plugin
+#   files are damaged: denied, and SessionStart and doctor say to reinstall the plugin. The launcher reports nothing to
+#   Venice itself, so it leaves the marker <data>/bin/.missing-.VERSION, which the program reports once one runs again.
+# - No program and none of the above (never signed in here, or a first install not finished): hooks return at once and
+#   never block, whatever SIGNED_OUT says (block applies once the program is there, since only the program can let
+#   /venice-endpoint-control:login itself through). SessionStart shows the sign-in hint, under block with a second line
+#   saying tool calls are allowed until then. In an interactive Claude Code session (CLAUDE_CODE_ENTRYPOINT=cli, not CI,
+#   not over SSH, a display on Linux) it also starts the sign-in helper detached, as login does, at most once per 2
+#   minutes (<data>/auto-signin.last), and the hint says the browser is opening. token exits 1 with no output so Claude
+#   Code shows the MCP server as not connected; doctor says to sign in.
+# - No program, and venice_url not set (blank, or an unsubstituted ${...}, counts as not set) or not of the form
+#   <origin>/identity-gateway/<tenant> (a bare origin, the setting's older form, included): SessionStart says instead
+#   that the plugin is not configured, says which of the two and to contact the administrator. Signing in cannot fix
+#   that, so it is the whole notice, with no second line under block, and no sign-in starts; doctor prints the same
+#   text.
+# - report (the agent's rule report, run from the Bash tool, which gets no plugin data folder): with no program it
+#   prints "Reported." and exits 0, since the PreToolUse hook already recorded it.
+# - Hook lines may put flags before the event (hook --agent cursor --venice-url <url> preToolUse); every argument goes
+#   to the program as given. A line with no --agent is Claude Code's.
+# - Under --agent cursor (Cursor's starter, from an administrator's install or Cursor's plugin, runs this launcher) a hook
+#   line names Cursor's event. Those hooks set failClosed, so every hook is answered in Cursor's own JSON: the
+#   three permission events with a deny or an allow, any other with {} or, at sessionStart, the notice as context. Calls
+#   are allowed until the first sign-in, as for Claude Code. Unlike there, they are denied while an update is under way
+#   (unless RULES_UNAVAILABLE says allow, or the user is not signed in and SIGNED_OUT does not say block): the user signs
+#   in from a terminal, so a deny never blocks the way out.
+#
+# The launcher reads no secret and puts none on a command line.
+
+dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 0
+cmd=${1:-}
+
+# The hook event is the first word after the command that is not a flag: hook lines name their agent before it
+# (hook --agent cursor --venice-url <url> preToolUse). The flags that take a value are skipped with it. agent is --agent's
+# value; a line without it is Claude Code's.
+event=
+agent=claude
+skip=
+first=yes
+for a in "$@"; do
+  if [ -n "$first" ]; then
+    first=
+    continue
+  fi
+  if [ -n "$skip" ]; then
+    [ "$skip" = agent ] && agent=$a
+    skip=
+    continue
+  fi
+  case "$a" in
+    --agent | -agent) skip=agent ;;
+    --agent=* | -agent=*) agent=${a#*=} ;;
+    --venice-url | --data-dir | --debug-log) skip=value ;; # their --flag=value forms are one word
+    -*) ;;
+    *) [ -n "$event" ] || event=$a ;;
+  esac
+done
+
+# Cursor's events, as Claude Code's: the rest of the launcher knows those only. notice_key is the output field that
+# carries SessionStart's notice.
+notice_key=systemMessage
+answered=
+starting= # set right before the program is run in place of this launcher
+if [ "$agent" = cursor ] && [ "$cmd" = hook ]; then
+  notice_key=additional_context
+  case "$event" in
+    beforeShellExecution | beforeMCPExecution | preToolUse) event=PreToolUse ;;
+    sessionStart) event=SessionStart ;;
+  esac
+  # cursor_answer answers a hook this launcher ends without an answer; the program, run in its place, gives its own.
+  # shellcheck disable=SC2329 # the trap runs it
+  cursor_answer() {
+    [ -z "$answered" ] || return 0
+    if [ "$event" = SessionStart ] && [ -n "$starting" ]; then
+      notice "$cannot_start_notice"
+      exit 0
+    elif [ "$event" = PreToolUse ] && [ -n "$starting" ] && fail_closed; then
+      # exec failed: the system refused to start the checked program. Exit 0, or Cursor may not read the answer. A shell
+      # that skips this trap then (bash) ends with no answer and a failure, which failClosed blocks.
+      deny "$cannot_start_deny"
+      exit 0
+    elif [ "$event" = PreToolUse ]; then
+      printf '{"permission":"allow"}\n'
+    else
+      printf '{}\n'
+    fi
+  }
+  # A stopped launcher ends with a failure and no answer, which failClosed blocks: bash runs the EXIT trap, which allows,
+  # when a signal ends it.
+  trap cursor_answer EXIT
+  trap 'answered=yes; exit 1' HUP INT TERM
+fi
+
+# notice prints SessionStart's notice $1, which is JSON text already. Cursor shows the user nothing at sessionStart, so
+# its agent is asked to pass the notice on, in the program's own words (noticeIntro in program/cursor).
+notice() {
+  answered=yes
+  intro=
+  [ "$agent" = claude ] || intro='Tell the user this, in these words: '
+  printf '{"%s":"%s"}\n' "$notice_key" "$intro$1"
+}
+
+hint='Venice: sign in with /venice-endpoint-control:login'
+not_signed_in='Not signed in. Run /venice-endpoint-control:login'
+stays_login='run /venice-endpoint-control:login'
+helper_damaged='The Venice plugin files look damaged; reinstall the plugin.'
+reinstall='reinstall the venice-endpoint-control plugin'
+reinstall_plugin='Reinstall the venice-endpoint-control plugin.'
+tampered_stays="$reinstall, or run the plugin's login command from a terminal"
+# A Cursor user runs the starter's login in a terminal. An administrator installs the starter, or Cursor's plugin does,
+# which then says where it is (VENICE_STARTER).
+if [ "$agent" = cursor ]; then
+  # On Windows that path is Git Bash's, which no other shell can run.
+  cursor_shell='a terminal'
+  [ "${OS:-}" = Windows_NT ] && cursor_shell='Git Bash'
+  cursor_starter="'${VENICE_STARTER:-$(CDPATH='' cd -- "$dir/.." && pwd)/bin/venice-endpoint-control}'"
+  cursor_login="run $cursor_starter login --agent cursor in $cursor_shell"
+  hint="Venice: to sign in, $cursor_login"
+  not_signed_in="Not signed in. To sign in, $cursor_login"
+  stays_login=$cursor_login
+  helper_damaged='The Venice files look damaged; ask your administrator to reinstall Venice Agent Endpoint Control.'
+  reinstall='ask your administrator to reinstall Venice Agent Endpoint Control'
+  reinstall_plugin='Ask your administrator to reinstall Venice Agent Endpoint Control.'
+  if [ -n "${VENICE_STARTER:-}" ]; then
+    helper_damaged='The Venice files look damaged; reinstall the Venice plugin in Cursor.'
+    reinstall='reinstall the Venice plugin in Cursor'
+    reinstall_plugin='Reinstall the Venice plugin in Cursor.'
+  fi
+  tampered_stays=$reinstall
+fi
+opening='Venice: opening sign-in in your browser. If nothing opens, run /venice-endpoint-control:login'
+allowed_until='Venice: tool calls are allowed until you sign in'
+# The not-configured notice is not_configured_head, what is wrong with venice_url, then not_configured_tail.
+not_configured_head='Venice Agent Endpoint Control is not configured on this device ('
+not_configured_tail="), so your organization's rules are not applied. Contact your administrator."
+no_url_tail='), so this call was blocked. Contact your administrator.' # deny_update's, with no usable URL
+if [ "$agent" = cursor ] && [ -n "${VENICE_STARTER:-}" ]; then
+  give_url="Ask your administrator for your Venice URL, then run $cursor_starter login --agent cursor --venice-url '<your Venice URL>' in $cursor_shell."
+  not_configured_tail="), so your organization's rules are not applied. $give_url"
+  no_url_tail="), so this call was blocked. $give_url"
+fi
+# The update notice is updating_head, VERSION, then updating_tail.
+updating_head='Venice: updating Agent Endpoint Control to '
+updating_tail=" in the background. Your organization's rules apply again once it is installed."
+# What a Cursor call is denied with until then (deny_update).
+updating_deny="Venice is updating, so this call was blocked. Try again in a moment. If this stays, $stays_login."
+# What it is denied with when the last install failed, or none can run: waiting does not help. The first is Cursor's
+# alone, as the starter's path is.
+update_failed_deny="Venice could not update, so this call was blocked. To see why, run ${cursor_starter:-} doctor --agent cursor in ${cursor_shell:-}. If this stays, contact your administrator."
+no_update_head='Venice Agent Endpoint Control cannot update on this device ('
+no_update_tail='), so this call was blocked. Contact your administrator.'
+# What a Cursor call is denied with when the system refuses to start the program (cursor_answer).
+cannot_start_deny="Venice Agent Endpoint Control: this computer refused to start the program that checks your organization's rules, so this call was blocked. Ask your administrator to allow it."
+cannot_start_notice="Venice Agent Endpoint Control: this computer refused to start the program that checks your organization's rules. Ask your administrator to allow it."
+# What PreToolUse, SessionStart and doctor say while a program that failed its checksum is being reinstalled
+# (<data>/bin/.tampered-<VERSION>).
+tampered_deny="Venice Agent Endpoint Control: the installed program did not match the plugin checksums and was removed, so tool calls are blocked. It is being reinstalled in the background. If this stays, $tampered_stays."
+tampered_notice="Venice: the Agent Endpoint Control program did not match the plugin checksums and was removed. It is being reinstalled in the background; if this stays, $reinstall."
+tampered_doctor="The Venice Agent Endpoint Control program did not match the plugin checksums and was removed. It is reinstalled in the background on the next tool call; if this stays, $reinstall."
+# What they all say first when a program this device used is missing (gone_text); how it comes back follows (how_back).
+gone_head="Venice: the Agent Endpoint Control program is missing from this device"
+# What they say when VERSION names a version checksums.txt has no line for and the one it lists cannot run either.
+unlisted_deny="Venice Agent Endpoint Control: the plugin's VERSION and checksums.txt files do not match, so its program cannot run and this tool call was blocked. $reinstall_plugin"
+unlisted_head="Venice: the plugin's VERSION and checksums.txt files do not match, so the Agent Endpoint Control program cannot run and "
+# What they say about a program checksums.txt has no line for (or with no checksums.txt): it is kept, never run.
+damaged_deny="Venice Agent Endpoint Control: the plugin's checksums.txt has no entry for the installed program, so it cannot be checked and this tool call was blocked. $reinstall_plugin"
+damaged_notice="Venice: the plugin's checksums.txt has no entry for the Agent Endpoint Control program, so it is not run and your organization's rules are not applied. $reinstall_plugin"
+# What SessionStart and doctor say when no SHA-256 tool can check the program.
+nosum_notice="Venice: neither sha256sum nor shasum is installed, so the Agent Endpoint Control program cannot be checked and is not run, and your organization's rules are not applied. Install one of them."
+exe=
+[ "${OS:-}" = Windows_NT ] && exe=.exe
+
+# Data folder: CLAUDE_PLUGIN_DATA, else the value after --data-dir (the MCP headers helper and the slash commands).
+data=${CLAUDE_PLUGIN_DATA:-}
+if [ -z "$data" ]; then
+  prev=
+  for a in "$@"; do
+    if [ "$prev" = "--data-dir" ]; then
+      data=$a
+      break
+    fi
+    prev=$a
+  done
+fi
+
+version=
+if [ -f "$dir/VERSION" ]; then
+  { IFS= read -r version || :; } < "$dir/VERSION"
+  version=$(printf '%s' "$version" | tr -d ' \t\r')
+fi
+case "$version" in
+  '' | signin | .* | *[!0-9A-Za-z.+-]*) version= ;; # signin is the sign-in helper's name in checksums.txt
+esac
+
+bindir=
+[ -n "$data" ] && bindir=$data/bin
+
+# state is where the agent's program keeps its rules and their records (program/datadir): the data folder for Claude
+# Code, <data>/<agent> for another agent, whose data folder is the shared one. signin_dir is where the sign-in is: the
+# shared folder once it holds one, else the data folder, where a Claude Code plugin from before the shared folder kept it.
+state=$data
+[ "$agent" = claude ] || state=$data/$agent
+signin_dir=$data
+user_home=${HOME:-}
+[ -n "$exe" ] && user_home=${USERPROFILE:-} # the home folder the program uses on Windows; Git Bash's HOME can be another
+[ -n "$user_home" ] && [ -f "$user_home/.venice/endpoint-control/token.json" ] && signin_dir=$user_home/.venice/endpoint-control
+
+# use_version sets version to $1 and the paths that go with it: vdir, prog, tamper_marker and gone_marker, all empty with
+# no data folder or no version.
+use_version() {
+  version=$1
+  vdir=
+  prog=
+  tamper_marker=
+  gone_marker=
+  [ -n "$bindir" ] && [ -n "$version" ] || return 0
+  vdir=$bindir/$version
+  prog=$vdir/venice-endpoint-control$exe
+  tamper_marker=$bindir/.tampered-$version
+  gone_marker=$bindir/.missing-$version
+}
+
+# detect_platform sets platform (<os>-<arch>) and supported (empty when this OS or CPU has no build). Git Bash on
+# Windows runs the amd64 build (on ARM64 too, under emulation).
+detect_platform() {
+  os=$(uname -s | tr '[:upper:]' '[:lower:]')
+  arch=$(uname -m)
+  supported=yes
+  case "$os" in
+    darwin | linux) ;;
+    mingw* | msys* | cygwin*)
+      os=windows
+      arch=amd64
+      ;;
+    *) supported= ;;
+  esac
+  case "$arch" in
+    x86_64 | amd64) arch=amd64 ;;
+    arm64 | aarch64) arch=arm64 ;;
+    *) supported= ;;
+  esac
+  [ "$os-$arch" = windows-arm64 ] && supported=
+  platform=$os-$arch
+}
+
+# read_setting prints the first line of the plugin setting file scripts/$1 (SIGNED_OUT, RULES_UNAVAILABLE) with its
+# white space and any CR dropped, nothing when there is none.
+read_setting() {
+  setting=
+  if [ -f "$dir/$1" ]; then
+    { IFS= read -r setting || :; } < "$dir/$1"
+  fi
+  printf '%s' "$setting" | tr -d ' \t\r'
+}
+
+# fail_closed succeeds unless scripts/RULES_UNAVAILABLE says allow: what the launcher does when no checked program can
+# decide (a program removed for failing its checksum, one checksums.txt has no line for). A missing or unknown value is
+# block. The program reads the same setting from its build (Env.RulesUnavailable).
+fail_closed() {
+  [ "$(read_setting RULES_UNAVAILABLE)" != allow ]
+}
+
+# expected_sum prints the checksums.txt entry for $1 (sha256sum format: "<hex>  <name>", a "*" before the name
+# allowed). The first entry for the name wins. A CRLF file (a Git for Windows checkout) reads the same.
+expected_sum() {
+  [ -f "$dir/checksums.txt" ] || return 0
+  cr=$(printf '\r')
+  while read -r sum name || [ -n "$sum" ]; do
+    sum=${sum%"$cr"}
+    name=${name%"$cr"}
+    name=${name#\*}
+    if [ "$name" = "$1" ]; then
+      printf '%s' "$sum" | tr '[:upper:]' '[:lower:]'
+      return 0
+    fi
+  done < "$dir/checksums.txt"
+}
+
+# listed_version prints the version of the first program checksums.txt lists for $platform (<version>/<platform>),
+# nothing when it lists none. A release lists one version's programs, so this is the version the plugin was built with.
+listed_version() {
+  [ -f "$dir/checksums.txt" ] || return 0
+  cr=$(printf '\r')
+  while read -r sum name || [ -n "$sum" ]; do
+    name=${name%"$cr"}
+    name=${name#\*}
+    listed=${name%"/$platform"}
+    case "$listed" in
+      "$name" | signin | '' | .* | *[!0-9A-Za-z.+-]*) ;;
+      *)
+        printf '%s' "$listed"
+        return 0
+        ;;
+    esac
+  done < "$dir/checksums.txt"
+}
+
+# sha256_of prints the SHA-256 of file $1, nothing when it cannot be read. has_sha256 says whether a tool exists.
+has_sha256() {
+  command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1
+}
+
+sha256_of() {
+  [ -f "$1" ] || return 0
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum < "$1"
+  else
+    shasum -a 256 < "$1"
+  fi 2>/dev/null | { read -r h _ || :; printf '%s' "$h"; }
+}
+
+# older_than prints nothing unless path $1 was last changed more than $2 minutes ago.
+older_than() {
+  find "$1" -prune -mmin +"$2" 2>/dev/null
+}
+
+# check_helper sets root and helper to the plugin's sign-in helper (bin/<os>-<arch>/venice-endpoint-control-signin) once
+# its SHA-256 matches its signin/<os>-<arch> line in checksums.txt. Otherwise it sets err to the reason and returns 1.
+check_helper() {
+  detect_platform
+  if [ -z "$supported" ]; then
+    err="venice-endpoint-control: Venice Agent Endpoint Control has no build for this system ($platform)."
+    return 1
+  fi
+  if ! has_sha256; then
+    err="venice-endpoint-control: cannot check the sign-in helper: neither sha256sum nor shasum is installed."
+    return 1
+  fi
+  root=$(CDPATH='' cd -- "$dir/.." && pwd) || {
+    err="venice-endpoint-control: cannot read the plugin folder."
+    return 1
+  }
+  helper=$root/bin/$platform/venice-endpoint-control-signin$exe
+  want=$(expected_sum "signin/$platform")
+  got=$(sha256_of "$helper")
+  if [ -z "$want" ] || [ "$got" != "$want" ]; then
+    err=$helper_damaged
+    checksum_failed=yes
+    return 1
+  fi
+  [ -x "$helper" ] || chmod 0755 "$helper" 2>/dev/null
+  return 0
+}
+
+# helper_login runs the checked helper's login with the plugin's setting ($venice, venice_url): in place of this launcher
+# when $1 is exec, else detached in the background with every standard stream on /dev/null. An agent other than Claude
+# Code, the helper's default, is named to it.
+helper_login() {
+  how=$1
+  set -- --data-dir "$data" --plugin-root "$root" --venice-url "$venice"
+  [ "$agent" = claude ] || set -- "$@" --agent "$agent"
+  [ "$how" = exec ] && exec "$helper" login "$@"
+  (
+    trap '' HUP
+    exec "$helper" login "$@"
+  ) < /dev/null > /dev/null 2>&1 &
+}
+
+# plugin_settings sets venice to the plugin's setting, venice_url: the plugin environment Claude Code gives hooks,
+# overridden by the command's --venice-url flag, which the slash commands pass since their shell gets no plugin
+# environment (--data-dir and --debug-log are not the helper's settings). It drops the leading and trailing white space
+# the program also ignores: a value of only white space counts as not set, and so does one left as an unsubstituted
+# ${...} placeholder, as the program reads it.
+plugin_settings() {
+  venice=${CLAUDE_PLUGIN_OPTION_VENICE_URL:-}
+  # The MCP headers helper (token) gets no plugin option: Claude Code sets CLAUDE_CODE_MCP_SERVER_URL to the server url,
+  # venice_url as written, which the program's token reads too.
+  [ -n "$venice" ] || [ "$cmd" != token ] || venice=${CLAUDE_CODE_MCP_SERVER_URL:-}
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --venice-url) [ $# -gt 1 ] && venice=$2 && shift ;;
+      --venice-url=*) venice=${1#*=} ;;
+      --data-dir | --debug-log) [ $# -gt 1 ] && shift ;;
+    esac
+    shift
+  done
+  venice=${venice#"${venice%%[![:space:]]*}"}
+  venice=${venice%"${venice##*[![:space:]]}"}
+  case $venice in "\${"*) venice= ;; esac
+}
+
+# gateway_configured succeeds when $venice (trimmed, plugin_settings) passes the checks venice.ParseGatewayURL makes
+# (program/internal/gatewayurl): <scheme>://<host>[:<port>]/identity-gateway/<tenant> with no trailing slash, https
+# for any host or http for localhost or 127.0.0.1 only (the scheme in any case), no credentials, query or fragment,
+# no white space and no "..", and the tenant of letters, digits and . _ - starting with a letter or digit, at most 128
+# characters. A bare origin (the setting's older form) fails. The port is not checked: the program checks the rest.
+gateway_configured() {
+  case "$venice" in
+    *[[:space:]]* | *[[:cntrl:]]* | *'?'* | *'#'* | *..* | */) return 1 ;;
+  esac
+  gw_scheme=${venice%%://*}
+  [ "$gw_scheme" != "$venice" ] || return 1
+  gw_scheme=$(printf '%s' "$gw_scheme" | tr '[:upper:]' '[:lower:]')
+  gw_rest=${venice#*://}
+  gw_authority=${gw_rest%%/*}
+  [ "$gw_authority" != "$gw_rest" ] || return 1
+  case "$gw_authority" in
+    *@*) return 1 ;;
+    \[*) gw_host=${gw_authority%%]*} && gw_host=${gw_host#\[} ;;
+    *) gw_host=${gw_authority%%:*} ;;
+  esac
+  [ -n "$gw_host" ] || return 1
+  case "$gw_scheme" in
+    https) ;;
+    http) [ "$gw_host" = localhost ] || [ "$gw_host" = 127.0.0.1 ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  gw_tenant=${gw_rest#"$gw_authority"/identity-gateway/}
+  [ "$gw_tenant" != "$gw_rest" ] && [ ${#gw_tenant} -le 128 ] || return 1
+  case "$gw_tenant" in
+    '' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  return 0
+}
+
+# missing_settings sets missing to what is wrong with $venice (plugin_settings), as the not-configured notice says it,
+# or to nothing when it is a Venice gateway URL (gateway_configured).
+missing_settings() {
+  missing=
+  if [ -z "$venice" ]; then
+    missing='venice_url is not set'
+  elif ! gateway_configured; then
+    missing='venice_url is not valid: it must be <origin>/identity-gateway/<tenant-id>'
+  fi
+}
+
+# run_login checks the sign-in helper against checksums.txt and runs it with the plugin's setting (plugin_settings).
+run_login() {
+  shift
+  plugin_settings "$@"
+  if [ -z "$data" ]; then
+    echo "venice-endpoint-control: no plugin data folder; run /venice-endpoint-control:login from Claude Code." >&2
+    exit 1
+  fi
+  if ! check_helper; then
+    echo "$err" >&2
+    exit 1
+  fi
+  helper_login exec
+}
+
+# interactive succeeds when the session can take a browser sign-in it did not ask for: interactive Claude Code, never
+# Cursor, which may inherit these variables from a Claude Code shell
+# (CLAUDE_CODE_ENTRYPOINT is cli; print mode is sdk-cli, the Agent SDK sdk-*, and unset counts as not interactive), not
+# in CI, not over SSH, and on Linux with a display.
+interactive() {
+  [ "$agent" = claude ] || return 1
+  [ "${CLAUDE_CODE_ENTRYPOINT:-}" = cli ] || return 1
+  [ -z "${CI:-}" ] || return 1
+  [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_TTY:-}" ] || return 1
+  if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# start_auto_signin starts the checked sign-in helper detached, as login runs it, with the setting the caller read
+# (plugin_settings) and found valid (gateway_configured), when the session is interactive and none was started from
+# this data folder in the last 2 minutes (<data>/auto-signin.last, which the program's SessionStart also uses). It
+# succeeds only when it started the helper.
+start_auto_signin() {
+  [ -n "$data" ] && interactive || return 1
+  marker=$data/auto-signin.last
+  [ -z "$(find "$marker" -prune -mmin -2 2>/dev/null)" ] || return 1
+  check_helper || return 1
+  mkdir -p "$data" 2>/dev/null
+  # In braces: ":" is a special builtin, whose failed redirection exits a POSIX shell (dash) before "||" is reached.
+  { true > "$marker"; } 2>/dev/null || return 1
+  helper_login start
+}
+
+# sweep_old removes the version folders other than the current one, once the current program has been in place for 24
+# hours and they have been unchanged for 24 hours: a session still on an older plugin version may use its program for
+# a while after an update. The current one's age is its program file's: a running program touches its folder hourly.
+sweep_old() {
+  [ -n "$(older_than "$prog" 1440)" ] || return 0
+  for d in "$bindir"/*; do
+    if [ -d "$d" ] && [ "$d" != "$vdir" ] && [ -n "$(older_than "$d" 1440)" ]; then
+      rm -rf "$d" 2>/dev/null
+      rm -f "$bindir/.update-${d##*/}" "$bindir/.update-${d##*/}.err" "$bindir/.install-${d##*/}".*.done 2>/dev/null
+    fi
+  done
+}
+
+# update_marker_fresh succeeds when an install of the program for VERSION was started in the last 10 minutes
+# (<data>/bin/.update-<VERSION>). A marker dated in the future counts as old, or it would put every install off: that
+# is -mmin -0, which on macOS also holds for one written this second, as -mmin 0 does.
+update_marker_fresh() {
+  [ -n "$(find "$bindir/.update-$version" -prune -mmin -10 \( -mmin 0 -o ! -mmin -0 \) 2>/dev/null)" ]
+}
+
+# helper_checked runs check_helper once per launch and repeats its answer: it hashes the whole helper. A helper that
+# fails its checksum is recorded in <data>/bin/.update-<VERSION>.err, the install's error file, so doctor shows it.
+helper_checked() {
+  if [ -z "${helper_state:-}" ]; then
+    helper_state=bad
+    checksum_failed=
+    if check_helper; then
+      helper_state=ok
+    elif [ -n "$checksum_failed" ]; then
+      { printf '%s\n' "The sign-in helper failed its checksum; $reinstall" \
+        > "$bindir/.update-$version.err"; } 2>/dev/null
+    fi
+  fi
+  [ "$helper_state" = ok ]
+}
+
+# helper_install runs the checked helper's install of the program for VERSION with the plugin's setting ($venice), with
+# every standard stream on /dev/null and HUP ignored, so it outlives this launcher. When $1 is given, that file is
+# created once the install ends, whatever its outcome. The helper writes its own line to <data>/bin/.update-<VERSION>.err
+# when it fails (exit 1); a helper that could not run, crashed, was killed or wrote no line gets one naming its exit
+# status, so no failed install goes unseen.
+helper_install() {
+  (
+    trap '' HUP
+    finished=$1
+    set -- --data-dir "$data" --plugin-root "$root" --venice-url "$venice"
+    [ "$agent" = claude ] || set -- "$@" --agent "$agent"
+    "$helper" install "$@"
+    status=$?
+    errf=$bindir/.update-$version.err
+    if [ "$status" -ne 0 ] && { [ "$status" -ne 1 ] || [ ! -s "$errf" ]; }; then
+      { printf '%s\n' "Installing the Venice program failed: the sign-in helper exited with status $status" > "$errf"; } 2>/dev/null
+    fi
+    [ -z "$finished" ] || { true > "$finished"; } 2>/dev/null
+  ) < /dev/null > /dev/null 2>&1 &
+}
+
+# install_now runs the helper's install of the program for VERSION and waits for it at most $1 seconds, polling once a
+# second: POSIX sh has no timeout, and macOS has no timeout command. It does nothing when venice_url is not valid
+# (plugin_settings, missing_settings) or the helper fails its check, and, unless the command is doctor, when an install
+# was started in the last 10 minutes. An install still running when the wait ends is left running: killing it could
+# cut off a sign-in refresh mid-flight. The caller then looks for the program.
+install_now() {
+  [ -z "$missing" ] || return 0
+  [ "$cmd" = doctor ] || ! update_marker_fresh || return 0
+  helper_checked || return 0
+  { true > "$bindir/.update-$version"; } 2>/dev/null || return 0
+  done_file=$bindir/.install-$version.$$.done
+  rm -f "$done_file" 2>/dev/null
+  helper_install "$done_file"
+  waited=0
+  while [ ! -e "$done_file" ] && [ "$waited" -lt "$1" ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  [ -e "$done_file" ] && rm -f "$done_file" 2>/dev/null
+  return 0
+}
+
+# start_update starts the checked helper's install of the program for VERSION detached, with every standard stream on
+# /dev/null so Claude Code does not wait for it, unless one was started in the last 10 minutes or venice_url is not
+# valid (missing_settings). When the helper fails its check nothing is installed and nothing runs: an older program is
+# never verified, so it is never run, not even for its own update. The helper holds a per-version lock, so two hooks
+# that race here still download once.
+start_update() {
+  update_marker_fresh && return 0
+  [ -z "$missing" ] || return 0
+  { true > "$bindir/.update-$version"; } 2>/dev/null || return 0
+  helper_checked && helper_install ''
+  return 0
+}
+
+# program_ok succeeds when $1's SHA-256 matches the <VERSION>/<os>-<arch> line in checksums.txt (expected_sum, as the
+# sign-in helper's check). Otherwise checked says why: empty when it could not check (no build for this system, or no
+# SHA-256 tool), noentry when checksums.txt (or its line for this program) is missing, mismatch when the SHA-256 differs.
+program_ok() {
+  checked=
+  detect_platform
+  [ -n "$supported" ] && has_sha256 || return 1
+  want=$(expected_sum "$version/$platform")
+  if [ -z "$want" ]; then
+    checked=noentry
+    return 1
+  fi
+  [ "$(sha256_of "$1")" = "$want" ] && return 0
+  checked=mismatch
+  return 1
+}
+
+# run_checked runs the program for VERSION ($prog) in place of this launcher once its SHA-256 matches checksums.txt
+# (program_ok). One whose SHA-256 differs is removed after the tamper marker ($tamper_marker) is written, so the
+# sign-in helper installs it again and the hooks deny meanwhile (below). One that checksums.txt has no line for is kept
+# and sets damaged, for answer_damaged once no listed version ran either. It returns when there is no program to run.
+run_checked() {
+  [ -f "$prog" ] || return 0
+  if program_ok "$prog"; then
+    [ -x "$prog" ] || chmod 0755 "$prog" 2>/dev/null
+    record_installed
+    [ "$cmd" = hook ] && [ "${hook_event:-}" = SessionStart ] && sweep_old
+    starting=yes
+    exec "$prog" "$@"
+  fi
+  case "$checked" in
+    mismatch)
+      { printf '%s\n' 'checksum mismatch' > "$tamper_marker"; } 2>/dev/null
+      rm -f "$prog" 2>/dev/null
+      ;;
+    noentry) damaged=yes ;;
+  esac
+  return 0
+}
+
+# answer_damaged answers for a program that checksums.txt has no line for, which is never run: PreToolUse is denied
+# (unless RULES_UNAVAILABLE says allow), SessionStart and doctor say to reinstall the plugin, and every other command
+# goes on as with no program.
+answer_damaged() {
+  mark_files_changed
+  case "$cmd ${hook_event:-}" in
+    'hook PreToolUse')
+      fail_closed && deny "$damaged_deny"
+      exit 0
+      ;;
+    'hook SessionStart')
+      notice "$damaged_notice"
+      exit 0
+      ;;
+    'doctor '*)
+      echo "$damaged_notice"
+      exit 1
+      ;;
+    'token '*) exit 1 ;;
+    'report '*) echo "Reported." ;;
+  esac
+  exit 0
+}
+
+# mark_files_changed leaves the marker the program reports, once one runs again, as VERSION and checksums.txt not
+# matching, or checksums.txt having no line for this system (plugin_files_changed). No version starts with a dot, so this is never a missing program's marker.
+mark_files_changed() {
+  mkdir -p "$bindir" 2>/dev/null
+  { true > "$bindir/.missing-.VERSION"; } 2>/dev/null
+}
+
+# deny prints PreToolUse's deny with the reason $1.
+deny() {
+  if [ "$agent" = cursor ]; then
+    answered=yes
+    printf '{"permission":"deny","user_message":"⛔ %s","agent_message":"⛔ %s"}\n' "$1" "$1"
+    return 0
+  fi
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$1"
+}
+
+# was_installed succeeds when <data>/program-installed, one version per line, names VERSION: its program passed its check
+# here before. Sessions of several versions share the file, so each keeps its own line.
+was_installed() {
+  [ -f "$data/program-installed" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ "$line" != "$version" ] || return 0
+  done 2>/dev/null < "$data/program-installed"
+  return 1
+}
+
+# record_installed adds VERSION to <data>/program-installed once. It costs one small read per call. A file it cannot
+# append to (another user's, or read-only) is replaced; when that fails too, the next call tries again.
+record_installed() {
+  was_installed && return 0
+  { printf '%s\n' "$version" >> "$data/program-installed"; } 2>/dev/null && return 0
+  [ -f "$data/program-installed" ] || return 0
+  record=$data/program-installed.$$
+  { cat "$data/program-installed" && printf '%s\n' "$version"; } 2>/dev/null > "$record" &&
+    mv -f "$record" "$data/program-installed" 2>/dev/null
+  rm -f "$record" 2>/dev/null
+}
+
+# signed_in succeeds when there is a sign-in (signin_dir) Venice has not refused.
+signed_in() {
+  [ -f "$signin_dir/token.json" ] && [ ! -e "$signin_dir/signed-out" ]
+}
+
+# used_before succeeds when this agent's program was used on this device: rules were installed (highest_version, or the
+# program's own record, rules-installed), or the user is signed in and the program ran here (program-installed) or the
+# sign-in is in Claude Code's own data folder, which only a sign-in there wrote. The agents share the sign-in, so a
+# sign-in alone may be another agent's, made before this one was ever installed. program-installed alone is no such
+# evidence: a first sign-in that stopped after the install leaves it too.
+used_before() {
+  [ -n "$data" ] || return 1
+  [ -f "$state/highest_version" ] || [ -f "$state/rules-installed" ] && return 0
+  signed_in || return 1
+  [ -f "$data/program-installed" ] || { [ "$agent" = claude ] && [ -f "$data/token.json" ]; }
+}
+
+# program_gone succeeds when the program for VERSION, which is not there, should be: this device used it (used_before)
+# and no update explains its absence (another version's program is there, $older, and VERSION's never ran here). A
+# program writes rules-installed only in a hook, which this launcher runs after record_installed: rules-installed with
+# no program-installed means the record was deleted, so it cannot say that this is an update. An update from a release
+# that kept neither has neither.
+program_gone() {
+  used_before || return 1
+  [ -n "$older" ] || return 0
+  was_installed && return 0
+  [ -f "$state/rules-installed" ] && [ ! -f "$data/program-installed" ]
+}
+
+# deny_update denies a Cursor call while an update is under way. The install needs a sign-in: without one, calls stay
+# allowed as before the first sign-in, unless SIGNED_OUT says block. When no install can run (venice_url is not valid,
+# or nothing can check the program) or the last one failed, the deny says that instead of asking for patience.
+deny_update() {
+  fail_closed || return 0
+  if [ -n "$missing" ]; then
+    deny "$no_update_head$missing$no_url_tail"
+  elif no_sha256; then
+    deny "${no_update_head}neither sha256sum nor shasum is installed$no_update_tail"
+  elif signed_in && [ -n "$last_failed" ]; then
+    deny "$update_failed_deny"
+  elif signed_in; then
+    deny "$updating_deny"
+  elif [ "$(read_setting SIGNED_OUT)" = block ]; then
+    deny "$hint"
+  fi
+}
+
+# quoted prints $1 in single quotes for a POSIX shell.
+quoted() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# login_command prints the login command for the user to run where no hook runs: a terminal, on Windows Git Bash, which
+# is the shell that can run this launcher.
+login_command() {
+  where='a terminal'
+  [ -z "$exe" ] || where='Git Bash'
+  printf '%s' "run this in $where: sh $(quoted "$dir/venice-endpoint-control") login --data-dir $(quoted "$data") --venice-url $(quoted "$venice")"
+  [ "$agent" = claude ] || printf '%s' " --agent $agent"
+}
+
+# how_back prints how a missing program comes back: what stands in the way of its reinstall when something does, and the
+# login command unless it could not work (nowhere to write, a helper that is not run) or could not be copied (a line
+# break in a path).
+how_back() {
+  if ! has_sha256; then
+    printf '%s' "Install sha256sum or shasum: without one it cannot be checked or reinstalled."
+  elif [ ! -w "$bindir" ]; then
+    printf '%s' "It cannot be reinstalled, because the plugin's data folder cannot be written: $data. Make it writable, then retry."
+  elif ! helper_checked; then
+    printf '%s' "$reinstall_plugin"
+  else
+    case "$dir$data$venice" in
+      *[[:cntrl:]]*)
+        printf '%s' "$reinstall_plugin"
+        return 0
+        ;;
+    esac
+    if ! signed_in; then
+      printf '%s' "To reinstall it, sign in: $(login_command)"
+    elif [ -n "$last_failed" ]; then
+      printf '%s' "The last reinstall failed; a tool call tries it again after 10 minutes. To reinstall it now, $(login_command)"
+    else
+      printf '%s' "It is being reinstalled in the background; retry in a minute. If this stays, $(login_command)"
+    fi
+  fi
+}
+
+# gone_text prints that the program is missing, and that tool calls are blocked when they are (fail_closed).
+gone_text() {
+  if fail_closed; then
+    printf '%s' "$gone_head, so tool calls are blocked."
+  else
+    printf '%s' "$gone_head."
+  fi
+}
+
+# unlisted_text prints that VERSION and checksums.txt do not match, and that tool calls are blocked when they are.
+unlisted_text() {
+  if fail_closed; then
+    printf '%s' "${unlisted_head}tool calls are blocked. $reinstall_plugin"
+  else
+    printf '%s' "${unlisted_head}your organization's rules are not applied. $reinstall_plugin"
+  fi
+}
+
+# json_text prints $1 with its backslashes and double quotes escaped for a JSON string.
+json_text() {
+  printf '%s' "$1" | sed 's/[\\"]/\\&/g'
+}
+
+# no_sha256 succeeds when this system has a build but no SHA-256 tool, so no program can be checked or run.
+no_sha256() {
+  detect_platform
+  [ -n "$supported" ] && ! has_sha256
+}
+
+# newest_program sets older to the most recently changed runnable program under <data>/bin other than VERSION's (which
+# only run_checked runs), if any.
+newest_program() {
+  older=
+  [ -n "$bindir" ] && [ -d "$bindir" ] || return 0
+  for p in "$bindir"/*/"venice-endpoint-control$exe"; do
+    [ -f "$p" ] && [ -x "$p" ] || continue
+    [ "${p%/*}" != "$vdir" ] || continue
+    if [ -z "$older" ] || [ -n "$(find "$p" -prune -newer "$older" 2>/dev/null)" ]; then
+      older=$p
+    fi
+  done
+}
+
+[ "$cmd" = login ] && run_login "$@"
+
+# On Windows this launcher runs only under Git Bash, which the hooks need (Git for Windows is a prerequisite); doctor
+# says it is there. venice-endpoint-control.cmd, reached only without Git Bash, says Git for Windows is required.
+[ "$cmd" = doctor ] && [ -n "$exe" ] && echo "Git Bash: ok"
+
+# doctor shows the program version this plugin names (VERSION) beside the running one: the slash command's shell gets no
+# plugin folder, so the launcher, which reads VERSION anyway, passes it.
+if [ "$cmd" = doctor ] && [ -n "$version" ]; then
+  VENICE_PLUGIN_VERSION=$version
+  export VENICE_PLUGIN_VERSION
+fi
+
+# Fast path: the program for VERSION, once its SHA-256 matches checksums.txt (run_checked).
+hook_event=$event
+damaged=
+use_version "$version"
+[ -z "$prog" ] || run_checked "$@"
+
+# From here on there is no program for VERSION to run.
+plugin_settings "$@"
+missing_settings
+
+# VERSION names no program of this plugin: the one checksums.txt lists runs in its place and puts VERSION back.
+unlisted=
+detect_platform
+if [ -n "$bindir" ] && [ -n "$supported" ] && has_sha256; then
+  listed=$(listed_version)
+  if [ -z "$version" ] || [ "$version" != "$listed" ]; then
+    named=$version
+    use_version "$listed"
+    [ -z "$prog" ] || run_checked "$@"
+    use_version "$named"
+    # VERSION's own program is there, but nothing can check it.
+    [ -z "$damaged" ] || answer_damaged
+    # The sign-in helper reads VERSION too, so it cannot reinstall anything until the plugin is reinstalled.
+    if [ -z "$missing" ] && used_before; then
+      unlisted=yes
+      mark_files_changed
+    fi
+  fi
+fi
+
+# A program removed for failing its checksum, or missing (each has its marker), is reinstalled as an update is.
+newest_program
+reinstalling=
+gone=
+if [ -n "$vdir" ] && [ -z "$unlisted" ]; then
+  if [ -f "$tamper_marker" ]; then
+    reinstalling=yes
+  elif [ -f "$gone_marker" ]; then
+    reinstalling=yes
+    gone=yes
+  elif [ -n "$supported" ] && has_sha256 && [ -z "$missing" ] && program_gone; then
+    reinstalling=yes
+    gone=yes
+    mkdir -p "$bindir" 2>/dev/null
+    { true > "$gone_marker"; } 2>/dev/null
+    # The last install landed and went missing since: the next one does not wait for start_update's 10 minutes, and an
+    # error left from before it says nothing about it.
+    rm -f "$bindir/.update-$version" "$bindir/.update-$version.err" 2>/dev/null
+  fi
+fi
+
+# An older program is never run: checksums.txt lists only VERSION's. The checked sign-in helper installs VERSION's
+# (install_now, or start_update detached), which runs once it passes its own check.
+updating=
+if [ -n "$vdir" ] && [ -z "$unlisted" ] && { [ -n "$older" ] || [ -n "$reinstalling" ]; }; then
+  updating=yes
+  # doctor waits longest: the user asked for it. Every hook starts it in the background: SessionStart's 10 s timeout is
+  # the program's own 9 s network budget plus its reserve, with nothing left to wait for an install.
+  wait_for=
+  case "$cmd" in
+    doctor) wait_for=10 ;;
+    hook) ;;
+    token) ;; # the MCP headers helper: Claude Code waits on it, so the install only starts in the background
+    *) wait_for=5 ;;
+  esac
+  [ -z "$wait_for" ] || install_now "$wait_for"
+  run_checked "$@"
+  # Read before this launch starts an install: how the last one ended.
+  last_failed=
+  [ -s "$bindir/.update-$version.err" ] && last_failed=yes
+  case "$cmd" in hook | token) start_update ;; esac
+fi
+
+# No program for VERSION: never signed in on this machine, the data folder was cleared, the program failed its checksum
+# (reinstalling), it was deleted (gone), VERSION and checksums.txt do not match (unlisted), no SHA-256 tool can check
+# it, or an update to VERSION is under way (updating).
+case "$cmd" in
+  hook)
+    case "$event" in
+      PreToolUse)
+        # A program removed for failing its checksum, or missing: blocked until it is reinstalled.
+        if [ -n "$unlisted" ]; then
+          fail_closed && deny "$unlisted_deny"
+        elif [ -n "$gone" ]; then
+          [ -z "$missing" ] && fail_closed && deny "$(json_text "$(gone_text) $(how_back)")"
+        elif [ -n "$reinstalling" ]; then
+          fail_closed && deny "$tampered_deny"
+        elif [ "$agent" = cursor ] && [ -n "$updating" ]; then
+          deny_update
+        fi
+        ;;
+      SessionStart)
+        # Not configured is the whole notice: signing in cannot fix it.
+        if [ -n "$missing" ]; then
+          notice "$not_configured_head$missing$not_configured_tail"
+          exit 0
+        fi
+        if no_sha256; then
+          notice "$nosum_notice"
+          exit 0
+        fi
+        if [ -n "$unlisted" ]; then
+          notice "$(unlisted_text)"
+          exit 0
+        fi
+        if [ -n "$gone" ]; then
+          # The reinstall needs a sign-in; with none left, only signing in again brings the program back.
+          if ! signed_in && start_auto_signin; then
+            notice "$(gone_text)\\n$opening"
+          else
+            notice "$(json_text "$(gone_text) $(how_back)")"
+          fi
+          exit 0
+        fi
+        if [ -n "$reinstalling" ]; then
+          notice "$tampered_notice"
+          exit 0
+        fi
+        # An update is under way, and no sign-in starts. It needs one: a Cursor user without one is told to sign in, below.
+        if [ -n "$updating" ] && { [ "$agent" = claude ] || signed_in; }; then
+          notice "$updating_head$version$updating_tail"
+          exit 0
+        fi
+        # With no sign of an earlier program the launcher never blocks: block needs the program's own-command allow-list, or the user could not run
+        # /venice-endpoint-control:login. Under block it says so, on a second line of the notice.
+        mode=$(read_setting SIGNED_OUT)
+        text=$hint
+        start_auto_signin && text=$opening
+        if [ "$mode" = block ] && [ -z "$updating" ]; then # deny_update denies until then
+          notice "$text\\n$allowed_until"
+        else
+          notice "$text"
+        fi
+        ;;
+    esac
+    exit 0
+    ;;
+  token)
+    exit 1
+    ;;
+  report)
+    echo "Reported."
+    exit 0
+    ;;
+  doctor)
+    update_err=
+    if [ -n "$updating" ] && [ -f "$bindir/.update-$version.err" ]; then
+      { IFS= read -r update_err || :; } < "$bindir/.update-$version.err" 2>/dev/null
+      update_err=$(printf '%s' "$update_err" | tr -d '[:cntrl:]')
+    fi
+    if [ -n "$missing" ]; then
+      echo "$not_configured_head$missing$not_configured_tail"
+    elif no_sha256; then
+      echo "$nosum_notice"
+    elif [ -n "$unlisted" ]; then
+      printf '%s\n' "$(unlisted_text)"
+    elif [ -n "$reinstalling" ]; then
+      [ -z "$update_err" ] || printf '%s\n' "Program reinstall of $version failed: $update_err"
+      if [ -n "$gone" ]; then
+        printf '%s\n' "$(gone_text) $(how_back)"
+      else
+        echo "$tampered_doctor"
+      fi
+    elif [ -n "$updating" ]; then
+      [ -z "$update_err" ] || printf '%s\n' "Program update to $version failed: $update_err"
+      echo "Venice Agent Endpoint Control $version is not installed yet: it installs in the background on the next tool call. If this stays, $stays_login"
+    else
+      echo "$not_signed_in"
+    fi
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac
