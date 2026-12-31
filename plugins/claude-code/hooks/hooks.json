@@ -13,7 +13,7 @@
       { "matcher": "*", "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" hook PostToolUseFailure", "async": true } ] }
     ],
     "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" hook UserPromptSubmit", "async": true } ] }
+      { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" hook UserPromptSubmit", "timeout": 5, "onFailure": "continue" } ] }
     ],
     "SessionEnd": [
       { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/venice-endpoint-control\" hook SessionEnd", "timeout": 2 } ] }
